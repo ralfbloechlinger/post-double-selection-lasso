@@ -19,7 +19,9 @@ def _make_fe_data() -> pd.DataFrame:
 
 def test_partial_out_series_matches_group_mean() -> None:
     df = _make_fe_data()
-    model = PDSLasso(data=df, y="y", d="d", control_cols=["x0", "x1"], fixed_effect_col="fe")
+    model = PDSLasso(
+        data=df, y="y", d="d", control_cols=["x0", "x1"], fixed_effect_col="fe"
+    )
     fe_matrix = model._build_fixed_effects()
     y_resid = model._partial_out(df["y"], fe_matrix)
     group_mean = df.groupby("fe", observed=False)["y"].transform("mean")
@@ -29,7 +31,9 @@ def test_partial_out_series_matches_group_mean() -> None:
 
 def test_partial_out_dataframe_matches_group_mean() -> None:
     df = _make_fe_data()
-    model = PDSLasso(data=df, y="y", d="d", control_cols=["x0", "x1"], fixed_effect_col="fe")
+    model = PDSLasso(
+        data=df, y="y", d="d", control_cols=["x0", "x1"], fixed_effect_col="fe"
+    )
     fe_matrix = model._build_fixed_effects()
     values = df[["x0", "x1"]]
     x_resid = model._partial_out(values, fe_matrix)
@@ -73,7 +77,9 @@ def test_partial_out_without_controls_centers_matrix_inputs() -> None:
 
 def test_fixed_effects_are_numeric() -> None:
     df = _make_fe_data()
-    model = PDSLasso(data=df, y="y", d="d", control_cols=["x0", "x1"], fixed_effect_col="fe")
+    model = PDSLasso(
+        data=df, y="y", d="d", control_cols=["x0", "x1"], fixed_effect_col="fe"
+    )
     fe_matrix = model._build_fixed_effects()
     assert fe_matrix is not None
     assert all(dtype.kind in ("i", "u", "f") for dtype in fe_matrix.dtypes)

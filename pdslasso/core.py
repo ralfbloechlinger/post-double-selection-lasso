@@ -16,18 +16,17 @@ Example:
     res = est.fit()
 """
 
-
 import math
 from statistics import NormalDist
-from typing import NamedTuple
 from types import MethodType
+from typing import NamedTuple
 
 import numpy as np
 import pandas as pd
-from sklearn.linear_model import Lasso, LassoCV
 import statsmodels.api as sm
-from statsmodels.regression.linear_model import RegressionResultsWrapper
+from sklearn.linear_model import Lasso, LassoCV
 from statsmodels.iolib.summary import Summary
+from statsmodels.regression.linear_model import RegressionResultsWrapper
 
 
 class PDSData(NamedTuple):
@@ -45,16 +44,17 @@ def _build_summary_with_fe_notes(
     """Return a statsmodels summary with FE coefficient rows removed."""
     summary = results._results.summary()
     if not fe_dummy_names and not fe_labels:
-        summary.add_extra_txt([
-            f"OLS with PDS-selected variables and full regressor set.",
-            f"Standard errors and t statistics valid for the following variables only: {treatment_name}.",
-        ])
+        summary.add_extra_txt(
+            [
+                "OLS with PDS-selected variables and full regressor set.",
+                f"Standard errors and t statistics valid for the following variables only: {treatment_name}.",
+            ]
+        )
         return summary
 
     param_table = summary.tables[1]
     filtered_rows = [
-        row for row in param_table
-        if not row.data or row.data[0] not in fe_dummy_names
+        row for row in param_table if not row.data or row.data[0] not in fe_dummy_names
     ]
     param_table[:] = filtered_rows
 
@@ -66,15 +66,20 @@ def _build_summary_with_fe_notes(
     # currently we only count number of dummies generated in OHE (but columns may be dropped due to multi-colinearity)
     for fe_col, n_dummies in fe_labels:
         if n_dummies > 0:
-            extra_txt.append(f"Includes FE for {fe_col} ({n_dummies} absorbed dummies).")
+            extra_txt.append(
+                f"Includes FE for {fe_col} ({n_dummies} absorbed dummies)."
+            )
         else:
-            extra_txt.append(f"Fixed effect for {fe_col} dropped (0 absorbed dummies, single category).")
+            extra_txt.append(
+                f"Fixed effect for {fe_col} dropped (0 absorbed dummies, single category)."
+            )
     summary.add_extra_txt(extra_txt)
     return summary
 
 
 class PDSLasso:
     """Post-double-selection Lasso estimator for a single treatment effect."""
+
     def __init__(
         self,
         data: pd.DataFrame,
@@ -90,7 +95,7 @@ class PDSLasso:
         feasible_lasso_max_iter: int = 6,
         feasible_lasso_tol: float = 1e-4,
         feasible_lasso_eps: float = 1e-12,
-        cov_type: str | None = "HC1" ,
+        cov_type: str | None = "HC1",
         cluster_cov: str | None = None,
     ):
         """Initialize the estimator with data columns and penalty settings.
@@ -131,7 +136,7 @@ class PDSLasso:
                 identification are validated when fit is called.
         """
         self.data = data
-        self.y = y 
+        self.y = y
         self.d = d
         self.control_cols = control_cols
         if control_always_include is None:
@@ -161,32 +166,36 @@ class PDSLasso:
         if self.y == self.d:
             raise ValueError("Outcome and treatment columns must be distinct.")
         if self.control_cols is not None and self.y in self.control_cols:
-            raise ValueError(
-                f"control_cols cannot contain outcome column {self.y!r}."
-            )
+            raise ValueError(f"control_cols cannot contain outcome column {self.y!r}.")
         if self.control_cols is not None and self.d in self.control_cols:
             raise ValueError(
                 f"control_cols cannot contain treatment column {self.d!r}."
             )
         if any(col in self.control_always_include for col in [self.y, self.d]):
-            raise ValueError("control_always_include cannot contain the outcome or treatment variable.")
+            raise ValueError(
+                "control_always_include cannot contain the outcome or treatment variable."
+            )
         if any(col in [self.y, self.d] for col in self.fixed_effect_col):
-            raise ValueError("fixed_effect_col cannot be the outcome or treatment variable.")
+            raise ValueError(
+                "fixed_effect_col cannot be the outcome or treatment variable."
+            )
         if any(
             fe_col in self.control_always_include for fe_col in self.fixed_effect_col
         ):
-            raise ValueError("fixed_effect_col should not be included in control_always_include.")
+            raise ValueError(
+                "fixed_effect_col should not be included in control_always_include."
+            )
         if self.control_cols is not None and any(
-            fe_col in self.control_cols for fe_col in self.fixed_effect_col):
-            raise ValueError("fixed_effect_col should not be listed in control_cols; pass it separately.")
-        
-        
-
+            fe_col in self.control_cols for fe_col in self.fixed_effect_col
+        ):
+            raise ValueError(
+                "fixed_effect_col should not be listed in control_cols; pass it separately."
+            )
 
     def __repr__(self) -> str:
         repr_str = f"PDS-Lasso class with dependent variable {self.y}, variable of interest {self.d}"
         return repr_str
-    
+
     def prep_data(self) -> PDSData:
         """Prepare and return the response, treatment, and optional controls."""
         y_vec = self.data[self.y]
@@ -201,15 +210,11 @@ class PDSLasso:
     ) -> list[str]:
         """Return the selected-control union in stable user-supplied order."""
         selected = set(
-            selected_cols_d_on_X
-            + selected_cols_y_on_X
-            + self.control_always_include
+            selected_cols_d_on_X + selected_cols_y_on_X + self.control_always_include
         )
         ordered_candidates = [] if self.control_cols is None else self.control_cols
         ordered_pool = ordered_candidates + self.control_always_include
-        return list(
-            dict.fromkeys(col for col in ordered_pool if col in selected)
-        )
+        return list(dict.fromkeys(col for col in ordered_pool if col in selected))
 
     def _validate_treatment(self) -> pd.Series:
         """Return treatment as floats after validating its data contract."""
@@ -236,8 +241,7 @@ class PDSLasso:
         treatment_values = treatment.to_numpy(dtype=float, na_value=np.nan)
         if not np.isfinite(treatment_values).all():
             raise ValueError(
-                f"Treatment column {self.d!r} contains missing or non-finite "
-                "values."
+                f"Treatment column {self.d!r} contains missing or non-finite values."
             )
         if treatment_values.size == 0 or np.all(
             treatment_values == treatment_values[0]
@@ -274,8 +278,7 @@ class PDSLasso:
         )
         if full_rank <= nuisance_rank:
             raise ValueError(
-                f"Treatment column {self.d!r} is not identified in the "
-                f"{context}."
+                f"Treatment column {self.d!r} is not identified in the {context}."
             )
 
     def _validate_cluster_groups(self) -> pd.Series | None:
@@ -283,9 +286,7 @@ class PDSLasso:
         if self.cluster_cov is None:
             return None
         if self.cluster_cov not in self.data.columns:
-            raise ValueError(
-                f"Cluster column {self.cluster_cov!r} not found in data."
-            )
+            raise ValueError(f"Cluster column {self.cluster_cov!r} not found in data.")
 
         groups = self.data[self.cluster_cov]
         if groups.isna().any():
@@ -307,11 +308,13 @@ class PDSLasso:
             return None
 
         all_fe_dummies = []
-        for fe_col_name in self.fixed_effect_col: # fixed_effect_col is always a list
+        for fe_col_name in self.fixed_effect_col:  # fixed_effect_col is always a list
             fe_raw = self.data[fe_col_name]
             if not isinstance(fe_raw.dtype, pd.CategoricalDtype):
                 fe_raw = fe_raw.astype("category")
-            dummies = pd.get_dummies(fe_raw, prefix=fe_col_name, drop_first=True).astype(float)
+            dummies = pd.get_dummies(
+                fe_raw, prefix=fe_col_name, drop_first=True
+            ).astype(float)
             if dummies.shape[1] > 0:
                 all_fe_dummies.append(dummies)
 
@@ -325,7 +328,7 @@ class PDSLasso:
         fe_matrix: pd.DataFrame | None,
     ) -> pd.DataFrame | None:
         """
-        Build matrix of variables to partial out in Lasso steps: 
+        Build matrix of variables to partial out in Lasso steps:
         - always-include controls
         - fixed effects
         """
@@ -378,7 +381,6 @@ class PDSLasso:
         if resid.shape[1] == 1:
             return resid.ravel()
         return resid
-         
 
     def _estimate_sigma(self, y_vec: np.ndarray | pd.Series) -> float:
         """Estimate sigma for the parametric penalty if not provided."""
@@ -428,12 +430,12 @@ class PDSLasso:
         # Inputs are residualized on a constant and any non-penalized controls.
         # The empty initial model on these residualized inputs therefore needs no
         # additional intercept.
-        loadings = np.sqrt(np.mean((X_mat ** 2) * (y_arr[:, None] ** 2), axis=0))
+        loadings = np.sqrt(np.mean((X_mat**2) * (y_arr[:, None] ** 2), axis=0))
         loadings = np.maximum(loadings, self.feasible_lasso_eps)
 
-        # initialize now to handle 0 iteration case 
+        # initialize now to handle 0 iteration case
         last_fit: Lasso | LassoCV | None = None
-        last_beta = np.zeros(n_ctrl) 
+        last_beta = np.zeros(n_ctrl)
         # iterate until loadings converge or max iterations are reached
         for _ in range(self.feasible_lasso_max_iter):
             X_scaled = X_mat / loadings
@@ -458,8 +460,8 @@ class PDSLasso:
             s_k = selected_idx.size
             resid = self._post_lasso_residuals(X_mat, y_arr, selected_idx)
 
-            loadings_new = np.sqrt(np.mean((X_mat ** 2) * (resid[:, None] ** 2), axis=0))
-            loadings_new *= math.sqrt(n_obs / max(n_obs - s_k, 1)) # df correction
+            loadings_new = np.sqrt(np.mean((X_mat**2) * (resid[:, None] ** 2), axis=0))
+            loadings_new *= math.sqrt(n_obs / max(n_obs - s_k, 1))  # df correction
             loadings_new = np.maximum(loadings_new, self.feasible_lasso_eps)
 
             last_fit = lasso_fit
@@ -469,11 +471,13 @@ class PDSLasso:
                 break
             loadings = loadings_new
 
-        selected = [col for col, c in zip(feature_names, last_beta) if c != 0]
+        selected = [
+            col for col, c in zip(feature_names, last_beta, strict=True) if c != 0
+        ]
         if last_fit is None:
             last_fit = Lasso(alpha=0.0, fit_intercept=False)
         return last_fit, selected
-    
+
     def fit(self) -> RegressionResultsWrapper:
         """Fit the post-double-selection model and return the final regression.
 
@@ -493,11 +497,13 @@ class PDSLasso:
         d_vec = treatment
         cluster_groups = self._validate_cluster_groups()
 
-        # build partialling out matrix to residualise y,d,X for Lasso steps
+        # build partialling out matrix to residualise y,d,X for Lasso steps
         # partialling out always-include controls and fixed effects
         control_always_include = list(self.control_always_include)
         fe_matrix = self._build_fixed_effects()
-        partial_out_matrix = self._build_partial_out_matrix(control_always_include, fe_matrix)
+        partial_out_matrix = self._build_partial_out_matrix(
+            control_always_include, fe_matrix
+        )
         self._validate_treatment_identification(
             d_vec,
             partial_out_matrix,
@@ -511,7 +517,10 @@ class PDSLasso:
 
         else:
             # controls for lasso (excluding always-include controls)
-            lasso_cols = [col for col in self.control_cols if col not in control_always_include]
+            lasso_cols = [
+                col for col in self.control_cols if col not in control_always_include
+            ]
+            assert data.X is not None
             X_lasso = data.X[lasso_cols]
 
             # Residualise each of X,y,d with respect to FE and always included controls
@@ -519,7 +528,6 @@ class PDSLasso:
             y_resid = self._partial_out(y_vec, partial_out_matrix)
             d_resid = self._partial_out(d_vec, partial_out_matrix)
 
-            
             if lasso_cols:
                 # Lasso 1: treatment on all other controls
                 lasso_1, selected_cols_d_on_X = self._run_lasso(
@@ -533,7 +541,7 @@ class PDSLasso:
                     y_vec=y_resid,
                     feature_names=lasso_cols,
                 )
-                
+
             else:
                 lasso_1 = None
                 lasso_2 = None
@@ -541,7 +549,7 @@ class PDSLasso:
                 selected_cols_y_on_X = []
 
             self.first_stage_lasso = lasso_1
-            self.second_stage_lasso = lasso_2 
+            self.second_stage_lasso = lasso_2
 
             # Preserve candidate-control order, then append always-included
             # controls that were not listed as candidates.
@@ -563,7 +571,9 @@ class PDSLasso:
                 fe_raw = self.data[fe_col]
                 if not isinstance(fe_raw.dtype, pd.CategoricalDtype):
                     fe_raw = fe_raw.astype("category")
-                n_dummies = pd.get_dummies(fe_raw, prefix=fe_col, drop_first=True).shape[1]
+                n_dummies = pd.get_dummies(
+                    fe_raw, prefix=fe_col, drop_first=True
+                ).shape[1]
                 fe_labels.append((fe_col, n_dummies))
         self._validate_treatment_identification(
             d_vec,
@@ -584,7 +594,6 @@ class PDSLasso:
         else:
             fin_reg_fit = fin_reg.fit()
 
-
         self.final_regression = fin_reg_fit
         self.selected_controls = selected_conts
         treatment_name = self.d
@@ -599,4 +608,3 @@ class PDSLasso:
         )
 
         return fin_reg_fit
-            

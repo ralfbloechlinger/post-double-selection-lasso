@@ -1,4 +1,4 @@
-from pdslasso.core import PDSLasso, PDSData
+from pdslasso.core import PDSData, PDSLasso
 from pdslasso.sim_data import simulate_pds_data
 
 __version__ = "0.1.2"

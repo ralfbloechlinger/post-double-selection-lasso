@@ -2,6 +2,7 @@
 """Tests for input validation, edge cases, and degenerate data handling."""
 
 import re
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -13,109 +14,152 @@ def assert_raises(exc_type, func, *args, match=None, **kwargs):
     """Helper to assert that a function raises an exception."""
     try:
         func(*args, **kwargs)
-        raise AssertionError(f"Expected {exc_type.__name__} but no exception was raised")
+        raise AssertionError(
+            f"Expected {exc_type.__name__} but no exception was raised"
+        )
     except exc_type as e:
         if match is not None and not re.search(match, str(e)):
-            raise AssertionError(f"Exception message '{e}' does not match pattern '{match}'")
+            raise AssertionError(
+                f"Exception message '{e}' does not match pattern '{match}'"
+            ) from e
         return True
     except Exception as e:
-        raise AssertionError(f"Expected {exc_type.__name__} but got {type(e).__name__}: {e}")
+        raise AssertionError(
+            f"Expected {exc_type.__name__} but got {type(e).__name__}: {e}"
+        ) from e
 
 
 # =============================================================================
 # Input Validation Tests - ValueError cases
 # =============================================================================
 
+
 def test_y_in_always_include_raises():
     """Passing outcome variable in control_always_include should raise ValueError."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "d": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     assert_raises(
         ValueError,
         PDSLasso,
-        data=df, y="y", d="d", control_cols=["x0"], control_always_include=["y"],
-        match="control_always_include cannot contain the outcome"
+        data=df,
+        y="y",
+        d="d",
+        control_cols=["x0"],
+        control_always_include=["y"],
+        match="control_always_include cannot contain the outcome",
     )
 
 
 def test_d_in_always_include_raises():
     """Passing treatment variable in control_always_include should raise ValueError."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "d": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     assert_raises(
         ValueError,
         PDSLasso,
-        data=df, y="y", d="d", control_cols=["x0"], control_always_include=["d"],
-        match="control_always_include cannot contain the outcome or treatment"
+        data=df,
+        y="y",
+        d="d",
+        control_cols=["x0"],
+        control_always_include=["d"],
+        match="control_always_include cannot contain the outcome or treatment",
     )
 
 
 def test_fe_col_is_y_raises():
     """Setting fixed_effect_col to outcome variable should raise ValueError."""
-    df = pd.DataFrame({
-        "y": pd.Categorical([0, 0, 1, 1]),
-        "d": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": pd.Categorical([0, 0, 1, 1]),
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     assert_raises(
         ValueError,
         PDSLasso,
-        data=df, y="y", d="d", control_cols=["x0"], fixed_effect_col="y",
-        match="fixed_effect_col cannot be the outcome or treatment"
+        data=df,
+        y="y",
+        d="d",
+        control_cols=["x0"],
+        fixed_effect_col="y",
+        match="fixed_effect_col cannot be the outcome or treatment",
     )
 
 
 def test_fe_col_is_d_raises():
     """Setting fixed_effect_col to treatment variable should raise ValueError."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "d": pd.Categorical([0, 1, 0, 1]),
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "d": pd.Categorical([0, 1, 0, 1]),
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     assert_raises(
         ValueError,
         PDSLasso,
-        data=df, y="y", d="d", control_cols=["x0"], fixed_effect_col="d",
-        match="fixed_effect_col cannot be the outcome or treatment"
+        data=df,
+        y="y",
+        d="d",
+        control_cols=["x0"],
+        fixed_effect_col="d",
+        match="fixed_effect_col cannot be the outcome or treatment",
     )
 
 
 def test_fe_col_in_always_include_raises():
     """Putting fixed_effect_col in control_always_include should raise ValueError."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "d": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-        "fe": pd.Categorical([0, 0, 1, 1]),
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+            "fe": pd.Categorical([0, 0, 1, 1]),
+        }
+    )
     assert_raises(
         ValueError,
         PDSLasso,
-        data=df, y="y", d="d", control_cols=["x0"],
-        control_always_include=["fe"], fixed_effect_col="fe",
-        match="fixed_effect_col should not be included in control_always_include"
+        data=df,
+        y="y",
+        d="d",
+        control_cols=["x0"],
+        control_always_include=["fe"],
+        fixed_effect_col="fe",
+        match="fixed_effect_col should not be included in control_always_include",
     )
 
 
 def test_fe_col_in_control_cols_raises():
     """Putting fixed_effect_col in control_cols should raise ValueError."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "d": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-        "fe": pd.Categorical([0, 0, 1, 1]),
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+            "fe": pd.Categorical([0, 0, 1, 1]),
+        }
+    )
     assert_raises(
         ValueError,
         PDSLasso,
-        data=df, y="y", d="d", control_cols=["x0", "fe"], fixed_effect_col="fe",
-        match="fixed_effect_col should not be listed in control_cols"
+        data=df,
+        y="y",
+        d="d",
+        control_cols=["x0", "fe"],
+        fixed_effect_col="fe",
+        match="fixed_effect_col should not be listed in control_cols",
     )
 
 
@@ -135,11 +179,13 @@ def test_outcome_and_treatment_must_be_distinct():
 
 def test_outcome_in_candidate_controls_raises():
     """Outcome leakage into the selection and final designs is rejected."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "dose": [0.0, 1.0, 0.0, 1.0],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "dose": [0.0, 1.0, 0.0, 1.0],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     assert_raises(
         ValueError,
         PDSLasso,
@@ -153,11 +199,13 @@ def test_outcome_in_candidate_controls_raises():
 
 def test_treatment_in_candidate_controls_raises():
     """Treatment cannot enter either side of its own selection equation."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "dose": [0.0, 1.0, 0.0, 1.0],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "dose": [0.0, 1.0, 0.0, 1.0],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     assert_raises(
         ValueError,
         PDSLasso,
@@ -173,57 +221,70 @@ def test_treatment_in_candidate_controls_raises():
 # Input Validation Tests - KeyError cases
 # =============================================================================
 
+
 def test_missing_y_column_raises():
     """Missing outcome column should raise KeyError on prep_data or fit."""
-    df = pd.DataFrame({
-        "outcome": [1.0, 2.0, 3.0, 4.0],
-        "d": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "outcome": [1.0, 2.0, 3.0, 4.0],
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"])
     assert_raises(KeyError, model.fit)
 
 
 def test_missing_d_column_raises():
     """Missing treatment column should raise KeyError on prep_data or fit."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "treatment": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "treatment": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"])
     assert_raises(KeyError, model.fit)
 
 
 def test_missing_control_column_raises():
     """Missing control column should raise KeyError on fit."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "d": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0", "x1"])
     assert_raises(KeyError, model.fit)
 
 
 def test_missing_always_include_column_raises():
     """Missing always-include column should raise KeyError on fit."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "d": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
-    model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], control_always_include=["x1"])
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
+    model = PDSLasso(
+        data=df, y="y", d="d", control_cols=["x0"], control_always_include=["x1"]
+    )
     assert_raises(KeyError, model.fit)
 
 
 def test_missing_fe_column_raises():
     """Missing fixed effect column should raise KeyError on fit."""
-    df = pd.DataFrame({
-        "y": [1.0, 2.0, 3.0, 4.0],
-        "d": [0, 1, 0, 1],
-        "x0": [1.0, 2.0, 3.0, 4.0],
-    })
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+        }
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], fixed_effect_col="fe")
     assert_raises(KeyError, model.fit)
 
@@ -231,6 +292,7 @@ def test_missing_fe_column_raises():
 # =============================================================================
 # Missing Values (NaN) Tests
 # =============================================================================
+
 
 def test_nan_in_outcome_raises():
     """NaN in outcome should raise ValueError in Lasso step (sklearn rejects NaN)."""
@@ -318,6 +380,7 @@ def test_all_nan_control_column():
 # Constant and Zero-Variance Column Tests
 # =============================================================================
 
+
 def test_constant_control_column():
     """A constant control column (zero variance) should not break the algorithm."""
     rng = np.random.default_rng(42)
@@ -364,7 +427,9 @@ def test_near_constant_control_column():
     d = 0.5 * x_normal + rng.normal(scale=0.5, size=n)
     y = 2.0 * d + 0.3 * x_normal + rng.normal(scale=0.5, size=n)
 
-    df = pd.DataFrame({"y": y, "d": d, "x_near_const": x_near_const, "x_normal": x_normal})
+    df = pd.DataFrame(
+        {"y": y, "d": d, "x_near_const": x_near_const, "x_normal": x_normal}
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x_near_const", "x_normal"])
 
     res = model.fit()
@@ -381,11 +446,18 @@ def test_multiple_constant_columns():
     d = 0.5 * x_normal + rng.normal(scale=0.5, size=n)
     y = 2.0 * d + 0.3 * x_normal + rng.normal(scale=0.5, size=n)
 
-    df = pd.DataFrame({
-        "y": y, "d": d,
-        "x_const1": x_const1, "x_const2": x_const2, "x_normal": x_normal
-    })
-    model = PDSLasso(data=df, y="y", d="d", control_cols=["x_const1", "x_const2", "x_normal"])
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "d": d,
+            "x_const1": x_const1,
+            "x_const2": x_const2,
+            "x_normal": x_normal,
+        }
+    )
+    model = PDSLasso(
+        data=df, y="y", d="d", control_cols=["x_const1", "x_const2", "x_normal"]
+    )
 
     res = model.fit()
     assert np.isfinite(res.params["d"])
@@ -396,6 +468,7 @@ def test_multiple_constant_columns():
 # =============================================================================
 # Degenerate Data / Edge Case Tests
 # =============================================================================
+
 
 def test_very_small_sample():
     """Very small sample size (n=10) with few controls should work."""
@@ -593,11 +666,13 @@ def test_nullable_boolean_treatment_does_not_mutate_caller_data():
 )
 def test_non_real_numeric_treatment_raises(treatment):
     """Treatment must use a real numeric or Boolean dtype."""
-    df = pd.DataFrame({
-        "y": np.arange(40, dtype=float),
-        "dose": treatment,
-        "x0": np.linspace(-1.0, 1.0, 40),
-    })
+    df = pd.DataFrame(
+        {
+            "y": np.arange(40, dtype=float),
+            "dose": treatment,
+            "x0": np.linspace(-1.0, 1.0, 40),
+        }
+    )
     model = PDSLasso(df, y="y", d="dose", control_cols=["x0"])
 
     assert_raises(
@@ -612,11 +687,13 @@ def test_infinite_treatment_raises(bad_value):
     """Positive and negative infinity are rejected before estimation."""
     dose = np.linspace(-1.0, 1.0, 40)
     dose[5] = bad_value
-    df = pd.DataFrame({
-        "y": np.arange(40, dtype=float),
-        "dose": dose,
-        "x0": np.linspace(1.0, 2.0, 40),
-    })
+    df = pd.DataFrame(
+        {
+            "y": np.arange(40, dtype=float),
+            "dose": dose,
+            "x0": np.linspace(1.0, 2.0, 40),
+        }
+    )
     model = PDSLasso(df, y="y", d="dose", control_cols=["x0"])
 
     assert_raises(
@@ -633,11 +710,13 @@ def test_infinite_treatment_raises(bad_value):
 )
 def test_constant_treatment_raises(treatment):
     """Finite-looking OLS output is not returned for constant treatment."""
-    df = pd.DataFrame({
-        "y": np.arange(40, dtype=float),
-        "dose": treatment,
-        "x0": np.linspace(-1.0, 1.0, 40),
-    })
+    df = pd.DataFrame(
+        {
+            "y": np.arange(40, dtype=float),
+            "dose": treatment,
+            "x0": np.linspace(-1.0, 1.0, 40),
+        }
+    )
     model = PDSLasso(df, y="y", d="dose", control_cols=["x0"])
 
     assert_raises(
@@ -671,11 +750,13 @@ def test_treatment_absorbed_by_fixed_effects_raises():
     """Treatment must have within-group variation when fixed effects are used."""
     groups = np.repeat(np.arange(4), 20)
     dose = groups.astype(float)
-    df = pd.DataFrame({
-        "y": 2.0 * dose + np.tile(np.arange(20), 4),
-        "dose": dose,
-        "fe": pd.Categorical(groups),
-    })
+    df = pd.DataFrame(
+        {
+            "y": 2.0 * dose + np.tile(np.arange(20), 4),
+            "dose": dose,
+            "fe": pd.Categorical(groups),
+        }
+    )
     model = PDSLasso(
         df,
         y="y",
@@ -695,11 +776,13 @@ def test_treatment_collinear_with_selected_control_raises():
     """Treatment must add rank to the selected final regression design."""
     rng = np.random.default_rng(2468)
     dose = rng.normal(size=200)
-    df = pd.DataFrame({
-        "y": 2.0 * dose + rng.normal(size=200),
-        "dose": dose,
-        "dose_alias": dose,
-    })
+    df = pd.DataFrame(
+        {
+            "y": 2.0 * dose + rng.normal(size=200),
+            "dose": dose,
+            "dose_alias": dose,
+        }
+    )
     model = PDSLasso(
         df,
         y="y",
@@ -716,11 +799,13 @@ def test_treatment_collinear_with_selected_control_raises():
 
 def test_duplicate_treatment_labels_raise_during_fit():
     """A treatment name must identify exactly one DataFrame column."""
-    values = np.column_stack([
-        np.arange(40, dtype=float),
-        np.tile([0.0, 1.0], 20),
-        np.linspace(-1.0, 1.0, 40),
-    ])
+    values = np.column_stack(
+        [
+            np.arange(40, dtype=float),
+            np.tile([0.0, 1.0], 20),
+            np.linspace(-1.0, 1.0, 40),
+        ]
+    )
     df = pd.DataFrame(values, columns=["y", "dose", "dose"])
     model = PDSLasso(df, y="y", d="dose", control_cols=None)
 
@@ -756,7 +841,12 @@ def test_string_fixed_effects():
     x0 = rng.normal(size=n)
     fe_effects = {"A": 1.0, "B": -0.5, "C": 0.5}
     d = x0 + np.array([fe_effects[g] for g in groups]) + rng.normal(scale=0.5, size=n)
-    y = 2.0 * d + 0.5 * x0 + np.array([fe_effects[g] for g in groups]) + rng.normal(scale=0.5, size=n)
+    y = (
+        2.0 * d
+        + 0.5 * x0
+        + np.array([fe_effects[g] for g in groups])
+        + rng.normal(scale=0.5, size=n)
+    )
 
     df = pd.DataFrame({"y": y, "d": d, "x0": x0, "fe": pd.Categorical(groups)})
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], fixed_effect_col="fe")
@@ -803,15 +893,18 @@ def test_many_fe_groups():
 # Penalty Parameter Validation Tests
 # =============================================================================
 
+
 def test_invalid_penalty_gamma_zero():
     """penalty_gamma = 0 should raise ValueError."""
     rng = np.random.default_rng(42)
     n = 50
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "d": rng.normal(size=n),
-        "x0": rng.normal(size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "d": rng.normal(size=n),
+            "x0": rng.normal(size=n),
+        }
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], penalty_gamma=0.0)
     assert_raises(ValueError, model.fit, match="penalty_gamma must be between 0 and 1")
 
@@ -820,11 +913,13 @@ def test_invalid_penalty_gamma_one():
     """penalty_gamma = 1 should raise ValueError."""
     rng = np.random.default_rng(42)
     n = 50
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "d": rng.normal(size=n),
-        "x0": rng.normal(size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "d": rng.normal(size=n),
+            "x0": rng.normal(size=n),
+        }
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], penalty_gamma=1.0)
     assert_raises(ValueError, model.fit, match="penalty_gamma must be between 0 and 1")
 
@@ -833,11 +928,13 @@ def test_invalid_penalty_gamma_negative():
     """Negative penalty_gamma should raise ValueError."""
     rng = np.random.default_rng(42)
     n = 50
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "d": rng.normal(size=n),
-        "x0": rng.normal(size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "d": rng.normal(size=n),
+            "x0": rng.normal(size=n),
+        }
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], penalty_gamma=-0.1)
     assert_raises(ValueError, model.fit, match="penalty_gamma must be between 0 and 1")
 
@@ -846,11 +943,13 @@ def test_invalid_penalty_c_zero():
     """penalty_c = 0 should raise ValueError."""
     rng = np.random.default_rng(42)
     n = 50
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "d": rng.normal(size=n),
-        "x0": rng.normal(size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "d": rng.normal(size=n),
+            "x0": rng.normal(size=n),
+        }
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], penalty_c=0.0)
     assert_raises(ValueError, model.fit, match="penalty_c must be positive")
 
@@ -859,11 +958,13 @@ def test_invalid_penalty_c_negative():
     """Negative penalty_c should raise ValueError."""
     rng = np.random.default_rng(42)
     n = 50
-    df = pd.DataFrame({
-        "y": rng.normal(size=n),
-        "d": rng.normal(size=n),
-        "x0": rng.normal(size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "d": rng.normal(size=n),
+            "x0": rng.normal(size=n),
+        }
+    )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], penalty_c=-1.0)
     assert_raises(ValueError, model.fit, match="penalty_c must be positive")
 
@@ -871,6 +972,7 @@ def test_invalid_penalty_c_negative():
 # =============================================================================
 # Test runner for non-pytest execution
 # =============================================================================
+
 
 def main() -> None:
     """Run all tests without pytest."""
