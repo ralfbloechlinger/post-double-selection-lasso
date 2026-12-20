@@ -2,7 +2,7 @@
 import numpy as np
 import pandas as pd
 
-from pdslasso import PDSLasso 
+from pdslasso import PDSLasso
 from pdslasso.sim_data import simulate_pds_data
 
 
@@ -55,20 +55,9 @@ def _make_location_invariance_data(
 ) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     controls = rng.normal(size=(n, 8))
-    d_latent = (
-        -1.5
-        + 1.4 * controls[:, 0]
-        - 0.9 * controls[:, 1]
-        + rng.normal(size=n)
-    )
+    d_latent = -1.5 + 1.4 * controls[:, 0] - 0.9 * controls[:, 1] + rng.normal(size=n)
     d = (d_latent > 0).astype(int)
-    y = (
-        4.0
-        + 1.5 * d
-        + 1.2 * controls[:, 2]
-        - 0.8 * controls[:, 3]
-        + rng.normal(size=n)
-    )
+    y = 4.0 + 1.5 * d + 1.2 * controls[:, 2] - 0.8 * controls[:, 3] + rng.normal(size=n)
     control_cols = [f"x{i}" for i in range(controls.shape[1])]
     return pd.DataFrame(controls, columns=control_cols).assign(d=d, y=y)
 
@@ -81,7 +70,7 @@ def _selected_stage_controls(
     stage = getattr(model, stage_name)
     return {
         control
-        for control, coefficient in zip(control_cols, stage.coef_)
+        for control, coefficient in zip(control_cols, stage.coef_, strict=True)
         if coefficient != 0
     }
 
@@ -178,12 +167,14 @@ def test_empty_lasso_cols_keeps_always_include() -> None:
 def test_selected_controls_preserve_input_order(monkeypatch) -> None:
     rng = np.random.default_rng(20260718)
     n = 100
-    df = pd.DataFrame({
-        "x3": rng.normal(size=n),
-        "x1": rng.normal(size=n),
-        "x2": rng.normal(size=n),
-        "z": rng.normal(size=n),
-    })
+    df = pd.DataFrame(
+        {
+            "x3": rng.normal(size=n),
+            "x1": rng.normal(size=n),
+            "x2": rng.normal(size=n),
+            "z": rng.normal(size=n),
+        }
+    )
     df["d"] = 0.6 * df["x3"] + rng.normal(size=n)
     df["y"] = 1.5 * df["d"] + 0.4 * df["x2"] + rng.normal(size=n)
     model = PDSLasso(
@@ -193,10 +184,12 @@ def test_selected_controls_preserve_input_order(monkeypatch) -> None:
         control_cols=["x3", "x1", "x2"],
         control_always_include=["x1", "z"],
     )
-    stage_selections = iter([
-        ["x2", "x3"],
-        ["x3"],
-    ])
+    stage_selections = iter(
+        [
+            ["x2", "x3"],
+            ["x3"],
+        ]
+    )
 
     def fake_run_lasso(*, X_ctrl, y_vec, feature_names):
         return None, next(stage_selections)
@@ -263,7 +256,10 @@ def test_summary_hides_fixed_effect_rows() -> None:
     assert "fe_4" not in summary_text
     assert "fe_5" not in summary_text
     assert "OLS with PDS-selected variables and full regressor set." in summary_text
-    assert "Standard errors and t statistics valid for the following variables only: d." in summary_text
+    assert (
+        "Standard errors and t statistics valid for the following variables only: d."
+        in summary_text
+    )
     assert "Includes FE for fe (5 absorbed dummies)." in summary_text
 
 
@@ -284,7 +280,10 @@ def test_summary_handles_multiple_fixed_effect_columns() -> None:
     assert "fe_1" not in summary_text
     assert "fe_alt_1" not in summary_text
     assert "OLS with PDS-selected variables and full regressor set." in summary_text
-    assert "Standard errors and t statistics valid for the following variables only: d." in summary_text
+    assert (
+        "Standard errors and t statistics valid for the following variables only: d."
+        in summary_text
+    )
     assert "Includes FE for fe (5 absorbed dummies)." in summary_text
     assert "Includes FE for fe_alt (1 absorbed dummies)." in summary_text
 

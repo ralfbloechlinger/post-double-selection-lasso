@@ -15,7 +15,6 @@ import pandas as pd
 
 from pdslasso import PDSLasso
 
-
 # Paths relative to the project root
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_PATH = _PROJECT_ROOT / "tests" / "fixtures" / "pdslasso_sim.csv"

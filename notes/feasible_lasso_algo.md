@@ -120,7 +120,7 @@ In our integration, the clean choice is:
 
 - If the code already **residualized `y` and `X`** with respect to a constant, fixed effects, and always-include controls,
   take residuals from `I0 = {}` on the residualized data, i.e.:
-  
+
   - `e0 = y` (since `y` is already partialled out)
   - `ℓ_{j,0} = sqrt( mean( X[:,j]^2 * e0^2 ) )`
 
@@ -131,11 +131,11 @@ In our integration, the clean choice is:
 
 For `k = 0, 1, ..., K-1`:
 
-1) **Compute penalty level**  
+1) **Compute penalty level**
    `λ = 2*c*sqrt(n)*Phi^{-1}(1 - γ/(2p))`
 
-2) **Weighted Lasso via rescaling**  
-   
+2) **Weighted Lasso via rescaling**
+
    - `X_scaled = X / ℓ_k` (columnwise)
    - `alpha = λ / (2n)`
    - Fit Lasso on `(X_scaled, y)` → `theta_hat`
@@ -143,38 +143,38 @@ For `k = 0, 1, ..., K-1`:
    - Selected set `T_k = { j : beta_hat[j] != 0 }`
    - Let `s_k = |T_k|`
 
-3) **Post-Lasso (OLS refit on selected set)**  
-   
+3) **Post-Lasso (OLS refit on selected set)**
+
    - If `T_k` is empty: set `e_k = y`
    - Else:
      - Solve OLS on the original scale using only selected columns:
        `beta_pl = argmin_b || y - X_T b ||_2^2`
      - Residuals: `e_k = y - X_T @ beta_pl`
-   
+
    Notes:
-   
+
    - Since `y` and `X` are residualized in the PDS workflow, **do not add an intercept** in Post-Lasso.
    - Use `np.linalg.lstsq` (or statsmodels OLS without constant) for numerical robustness.
 
-4) **Update loadings with df correction**  
+4) **Update loadings with df correction**
    Compute the raw loading update:
-   
+
    $$
    \tilde\ell_{j,k+1} = \sqrt{ \frac{1}{n}\sum_{i=1}^n x_{ij}^2 e_{k,i}^2 }.
    $$
-   
+
    Apply the degrees-of-freedom correction from Algorithm 1:
-   
+
    $$
    \ell_{j,k+1} = \tilde\ell_{j,k+1}\;\sqrt{\frac{n}{\max(n - s_k,\; 1)}}.
    $$
-   
+
    Then clip:
-   
+
    - `ℓ_{k+1} = np.maximum(ℓ_{k+1}, eps)`.
 
-5) **Check convergence**  
-   
+5) **Check convergence**
+
    - Compute `delta = max_j |ℓ_{j,k+1} - ℓ_{j,k}|`.
    - If `delta <= ν`, stop and return `ℓ_{k+1}`.
 

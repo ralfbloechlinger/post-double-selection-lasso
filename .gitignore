@@ -10,8 +10,10 @@ build/
 .coverage
 
 # Environment
+.pixi/
 venv/
 .venv/
+.venv-test/
 
 # OS
 .DS_Store
@@ -23,4 +25,3 @@ lit/
 ai_notes/gpt_changes_todo.md
 data/pdslasso_sim.csv
 data/pdslasso_sim_copy.csv
-

@@ -40,7 +40,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+dev = ["mypy", "pre-commit", "pytest", "ruff"]
+notebooks = ["ipykernel", "jupyterlab", "matplotlib", "seaborn"]
+build = ["build", "twine"]
 
 [project.urls]
 Homepage = "https://github.com/ralfblochlinger/post-double-selection-lasso"
@@ -52,3 +54,70 @@ include = ["pdslasso*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 88
+extend-exclude = ["*.ipynb"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_unused_configs = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+check_untyped_defs = true
+
+[[tool.mypy.overrides]]
+module = ["pandas.*", "sklearn.*", "statsmodels.*"]
+ignore_missing_imports = true
+
+[tool.pixi.workspace]
+channels = ["conda-forge"]
+platforms = ["osx-arm64", "osx-64", "linux-64", "win-64"]
+
+[tool.pixi.dependencies]
+python = ">=3.10,<3.14"
+
+[tool.pixi.pypi-dependencies]
+pdslasso = { path = ".", editable = true }
+
+[tool.pixi.feature.py310.dependencies]
+python = "3.10.*"
+
+[tool.pixi.feature.py311.dependencies]
+python = "3.11.*"
+
+[tool.pixi.feature.py312.dependencies]
+python = "3.12.*"
+
+[tool.pixi.feature.py313.dependencies]
+python = "3.13.*"
+
+[tool.pixi.feature.dev.tasks]
+test = "python -m pytest"
+smoke = "python tests/smoke_test.py"
+lint = "ruff check pdslasso tests"
+format = "ruff format pdslasso tests"
+format-check = "ruff format --check pdslasso tests"
+typecheck = "mypy pdslasso"
+pre-commit-install = "pre-commit install"
+pre-commit = "pre-commit run --all-files"
+
+[tool.pixi.feature.notebooks.tasks]
+notebook = "jupyter lab example.ipynb"
+
+[tool.pixi.feature.build.tasks]
+build = "python -m build"
+
+[tool.pixi.environments]
+default = { features = ["dev"], solve-group = "default" }
+notebooks = { features = ["dev", "notebooks"], solve-group = "default" }
+build = { features = ["build"], solve-group = "default" }
+py310 = { features = ["py310", "dev"] }
+py311 = { features = ["py311", "dev"] }
+py312 = { features = ["py312", "dev"] }
+py313 = { features = ["py313", "dev"] }

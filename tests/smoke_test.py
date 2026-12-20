@@ -5,7 +5,9 @@ import pdslasso
 
 
 def main():
-    df, _ = pdslasso.sim_data.simulate_pds_data(n=1500, p=30, true_effect=2.0, random_seed=0)
+    df, _ = pdslasso.sim_data.simulate_pds_data(
+        n=1500, p=30, true_effect=2.0, random_seed=0
+    )
 
     print("Paper penalty loading -------------")
     model = pdslasso.PDSLasso(
@@ -52,7 +54,7 @@ def main():
         random_seed=1,
         include_fixed_effects=True,
         n_groups=12,
-        fe_outcome_sd=4
+        fe_outcome_sd=4,
     )
     model = pdslasso.PDSLasso(
         data=df_fe,
@@ -127,7 +129,6 @@ def main():
 
     print("OK: fitted model with", len(model.selected_controls), "selected controls.")
     print("Treatment coefficient:", results.params["d"])
-
 
 
 if __name__ == "__main__":

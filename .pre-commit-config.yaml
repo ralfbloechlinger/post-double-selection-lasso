@@ -1,0 +1,39 @@
+# Standard Python pre-commit configuration (pre-commit-hooks + Ruff + Pixi-managed mypy).
+# Install once after `pixi install`:
+#   pixi run pre-commit-install
+# Run across the whole repo:
+#   pixi run pre-commit
+
+exclude: ^(tests/fixtures/|stata/|pixi\.lock$)
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=1000"]
+      - id: debug-statements
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.7
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+        types_or: [python, pyi]
+      - id: ruff-format
+        types_or: [python, pyi]
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (pixi)
+        entry: pixi run typecheck
+        language: system
+        types: [python]
+        files: ^pdslasso/
+        pass_filenames: false

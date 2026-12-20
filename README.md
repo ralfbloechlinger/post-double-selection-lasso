@@ -27,6 +27,18 @@ cd post-double-selection-lasso
 pip install -e .
 ```
 
+### Development setup (Pixi)
+
+Development environments and test tasks are managed with [Pixi](https://pixi.sh/):
+
+```bash
+pixi install
+pixi run test
+pixi run smoke
+```
+
+See [CONTRIBUTE.md](CONTRIBUTE.md) for environment details, MR/PR title conventions, and contribution guidelines.
+
 ## Requirements
 
 * `pandas`
