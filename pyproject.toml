@@ -49,3 +49,6 @@ Issues = "https://github.com/ralfblochlinger/post-double-selection-lasso/issues"
 
 [tool.setuptools.packages.find]
 include = ["pdslasso*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
