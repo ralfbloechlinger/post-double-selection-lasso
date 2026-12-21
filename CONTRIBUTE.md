@@ -21,11 +21,11 @@ pixi run pre-commit-install
 | --- | --- |
 | `pixi run test` | Run the full `pytest` test suite in the default environment |
 | `pixi run smoke` | Run the end-to-end simulation smoke script (`tests/smoke_test.py`) |
-| `pixi run lint` | Run Ruff linter on `pdslasso/` and `tests/` |
-| `pixi run format` | Format `pdslasso/` and `tests/` with Ruff |
+| `pixi run lint` | Run Ruff linter on `pdslasso/`, `tests/`, and `example.py` |
+| `pixi run format` | Format `pdslasso/`, `tests/`, and `example.py` with Ruff |
 | `pixi run typecheck` | Run `mypy` type checking on `pdslasso/` |
 | `pixi run pre-commit` | Run all configured pre-commit hooks across the repository |
-| `pixi run -e notebooks notebook` | Launch JupyterLab for `example.ipynb` (includes `matplotlib` and `seaborn`) |
+| `pixi run -e notebooks notebook` | Launch JupyterLab for `example.py` (Jupytext `# %%` percent-format notebook; includes `jupytext`, `matplotlib`, and `seaborn`) |
 | `pixi run -e build build` | Build source and wheel distributions into `dist/` |
 | `pixi run -e py310 test` | Run tests under a specific Python version (`py310`, `py311`, `py312`, `py313`) |
 | `pixi shell` | Activate the default development shell |
