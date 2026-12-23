@@ -2,7 +2,7 @@
 
 This document specifies an implementation-ready algorithm for the **feasible Lasso** (heteroskedasticity-robust Lasso with **iteratively estimated penalty loadings**) used in Belloni, Chernozhukov, and Hansen (2014), eq. (2.12) and Algorithm 1 in Appendix A.
 
-The algorithm below is written to integrate cleanly with the current `pdslasso/core.py` structure, where `y`, `d`, and the candidate controls `X` are **residualized** (“partialled out”) with respect to:
+The algorithm below is written to integrate cleanly with the `pdslasso` package structure (`pdslasso/estimator.py`, `pdslasso/partial_out.py`, and `pdslasso/lasso.py`), where `y`, `d`, and the candidate controls `X` are **residualized** (“partialled out”) with respect to:
 
 - a constant,
 - always-include controls, and
@@ -231,7 +231,7 @@ def feasible_loadings(y, X, c=1.1, gamma=0.05, K=6, nu=1e-4, eps=1e-12):
 
 ---
 
-## 5. Integration into `pdslasso.py` (post-double selection)
+## 5. Integration into `pdslasso` (post-double selection)
 
 In `fit()` (current structure):
 

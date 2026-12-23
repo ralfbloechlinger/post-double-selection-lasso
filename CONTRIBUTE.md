@@ -21,11 +21,11 @@ pixi run pre-commit-install
 | --- | --- |
 | `pixi run test` | Run the full `pytest` test suite in the default environment |
 | `pixi run smoke` | Run the end-to-end simulation smoke script (`tests/smoke_test.py`) |
-| `pixi run lint` | Run Ruff linter on `pdslasso/`, `tests/`, and `example.py` |
-| `pixi run format` | Format `pdslasso/`, `tests/`, and `example.py` with Ruff |
+| `pixi run lint` | Run Ruff linter on `pdslasso/`, `tests/`, and `docs/examples/` |
+| `pixi run format` | Format `pdslasso/`, `tests/`, and `docs/examples/` with Ruff |
 | `pixi run typecheck` | Run `mypy` type checking on `pdslasso/` |
 | `pixi run pre-commit` | Run all configured pre-commit hooks across the repository |
-| `pixi run -e notebooks notebook` | Launch JupyterLab for `example.py` (Jupytext `# %%` percent-format notebook; includes `jupytext`, `matplotlib`, and `seaborn`) |
+| `pixi run -e notebooks notebook` | Launch JupyterLab for `docs/examples/example.py` (Jupytext `# %%` percent-format notebook; includes `jupytext`, `matplotlib`, and `seaborn`) |
 | `pixi run -e build build` | Build source and wheel distributions into `dist/` |
 | `pixi run -e py310 test` | Run tests under a specific Python version (`py310`, `py311`, `py312`, `py313`) |
 | `pixi shell` | Activate the default development shell |
@@ -80,10 +80,11 @@ If a change spans the entire repository and no single scope fits, `<scope>` may 
 
 Use short, lowercase scopes that identify the affected area:
 
-- `core` — core `PDSLasso` API, validation, and estimation pipeline
-- `lasso` — feasible Lasso loop, penalty levels, and loadings
-- `fe` — fixed-effect encoding and partialling out
-- `inference` — standard errors, clustering, degrees of freedom, and summary output
+- `estimator` — `PDSLasso` orchestration and public API (`pdslasso/estimator.py`, `pdslasso/__init__.py`)
+- `validation` — column role, sample, and identification checks (`pdslasso/validation.py`)
+- `lasso` — feasible Lasso loop, penalty levels, and loadings (`pdslasso/lasso.py`)
+- `fe` — fixed-effect encoding and partialling out (`pdslasso/partial_out.py`)
+- `inference` — final OLS estimation, standard errors, clustering, and summary output (`pdslasso/inference.py`)
 - `cv` — cross-validation penalty path
 - `sim` — data simulator (`pdslasso/sim_data.py`)
 - `tests` — test suite, fixtures, and test configuration

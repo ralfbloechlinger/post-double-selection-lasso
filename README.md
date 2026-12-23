@@ -113,6 +113,11 @@ Clustering currently applies only to final-regression inference. The two Lasso
 selection stages continue to use observation-level heteroskedastic penalty
 loadings; they are not cluster-aware.
 
+## Documentation & Examples
+
+- [docs/README.md](docs/README.md) — methodology notes, feasible Lasso algorithm specification, and development roadmap
+- [docs/examples/example.py](docs/examples/example.py) — runnable Jupytext walkthrough (`pixi run -e notebooks notebook`)
+
 ## Remarks / Disclaimer
 
 This repository is a basic personal implementation of post-double selection LASSO, shared in case it is useful to other researchers:

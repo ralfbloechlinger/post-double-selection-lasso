@@ -99,15 +99,15 @@ python = "3.13.*"
 [tool.pixi.feature.dev.tasks]
 test = "python -m pytest"
 smoke = "python tests/smoke_test.py"
-lint = "ruff check pdslasso tests example.py"
-format = "ruff format pdslasso tests example.py"
-format-check = "ruff format --check pdslasso tests example.py"
+lint = "ruff check pdslasso tests docs/examples"
+format = "ruff format pdslasso tests docs/examples"
+format-check = "ruff format --check pdslasso tests docs/examples"
 typecheck = "mypy pdslasso"
 pre-commit-install = "pre-commit install"
 pre-commit = "pre-commit run --all-files"
 
 [tool.pixi.feature.notebooks.tasks]
-notebook = "jupyter lab example.py"
+notebook = "jupyter lab docs/examples/example.py"
 
 [tool.pixi.feature.build.tasks]
 build = "python -m build"
