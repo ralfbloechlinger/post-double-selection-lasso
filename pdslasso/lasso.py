@@ -8,16 +8,6 @@ import pandas as pd
 from sklearn.linear_model import Lasso, LassoCV
 
 
-def estimate_sigma(
-    y_vec: np.ndarray | pd.Series,
-    penalty_sigma: float | None = None,
-) -> float:
-    """Estimate sigma for the parametric penalty if not provided."""
-    if penalty_sigma is not None:
-        return float(penalty_sigma)
-    return float(np.std(y_vec, ddof=1))
-
-
 def penalty_level(
     n_obs: int,
     n_ctrl: int,
