@@ -1310,6 +1310,39 @@ def test_prep_data_returns_normalized_float64_and_rejects_bad_inputs():
     )
 
 
+def test_nullable_control_with_pd_na_raises():
+    """Missing values in nullable control dtypes are rejected with column name."""
+    df = pd.DataFrame(
+        {
+            "y": pd.Series([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], dtype="Float64"),
+            "d": pd.Series([0, 1, 0, 1, 0, 1], dtype="Int64"),
+            "x_ok": pd.Series([True, False, True, False, True, False], dtype="boolean"),
+            "x_na": pd.Series([1, 2, pd.NA, 4, 5, 6], dtype="Int64"),
+        }
+    )
+    model = PDSLasso(data=df, y="y", d="d", control_cols=["x_ok", "x_na"])
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Control column 'x_na' contains missing or non-finite values",
+    )
+
+
+def test_unrelated_duplicate_columns_do_not_break_active_roles():
+    """Duplicate labels on unused columns do not interfere with unique active roles."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.5, 3.1, 4.8, 5.2, 6.9],
+            "d": [0, 1, 0, 1, 0, 1],
+            "x0": [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
+            "unused": [10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
+        }
+    )
+    df_with_unused_dup = pd.concat([df, df[["unused"]]], axis=1)
+    res = PDSLasso(data=df_with_unused_dup, y="y", d="d", control_cols=["x0"]).fit()
+    assert np.isfinite(res.params["d"])
+
+
 # =============================================================================
 # Test runner for non-pytest execution
 # =============================================================================

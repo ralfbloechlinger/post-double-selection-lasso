@@ -207,33 +207,68 @@ class PDSLasso:
         repr_str = f"PDS-Lasso class with dependent variable {self.y}, variable of interest {self.d}"
         return repr_str
 
+    def _build_column_index(self) -> dict[object, list[int]]:
+        """Map each DataFrame column label to its integer positions in one pass."""
+        positions: dict[object, list[int]] = {}
+        for idx, col in enumerate(self.data.columns):
+            positions.setdefault(col, []).append(idx)
+        return positions
+
+    @staticmethod
+    def _is_real_numeric_dtype(dtype: object) -> bool:
+        """Return True for real numeric or Boolean pandas/NumPy dtypes."""
+        return (
+            pd.api.types.is_numeric_dtype(dtype) or pd.api.types.is_bool_dtype(dtype)
+        ) and not pd.api.types.is_complex_dtype(dtype)
+
+    def _get_unique_column_position(
+        self,
+        col: str,
+        role: str,
+        *,
+        column_index: dict[object, list[int]] | None = None,
+        missing_exc: type[Exception] = KeyError,
+    ) -> int:
+        """Return the sole integer column position for ``col`` after validating."""
+        index_map = self._build_column_index() if column_index is None else column_index
+        positions = index_map.get(col)
+        if not positions:
+            raise missing_exc(f"{role} column {col!r} not found in data.")
+        if len(positions) > 1:
+            raise ValueError(
+                f"{role} column {col!r} must identify exactly one DataFrame column."
+            )
+        return positions[0]
+
     def _get_unique_column(
         self,
         col: str,
         role: str,
         *,
+        column_index: dict[object, list[int]] | None = None,
         missing_exc: type[Exception] = KeyError,
     ) -> pd.Series:
         """Return a single Series after checking column existence and uniqueness."""
-        count = sum(column == col for column in self.data.columns)
-        if count == 0:
-            raise missing_exc(f"{role} column {col!r} not found in data.")
-        if count > 1:
-            raise ValueError(
-                f"{role} column {col!r} must identify exactly one DataFrame column."
-            )
-        series = self.data[col]
+        pos = self._get_unique_column_position(
+            col,
+            role,
+            column_index=column_index,
+            missing_exc=missing_exc,
+        )
+        series = self.data.iloc[:, pos]
         assert isinstance(series, pd.Series)
         return series
 
-    def _validate_numeric_column(self, col: str, role: str) -> pd.Series:
+    def _validate_numeric_column(
+        self,
+        col: str,
+        role: str,
+        *,
+        column_index: dict[object, list[int]] | None = None,
+    ) -> pd.Series:
         """Validate and convert a real numeric or Boolean column to float64."""
-        series = self._get_unique_column(col, role)
-        dtype = series.dtype
-        is_real_numeric = (
-            pd.api.types.is_numeric_dtype(dtype) or pd.api.types.is_bool_dtype(dtype)
-        ) and not pd.api.types.is_complex_dtype(dtype)
-        if not is_real_numeric:
+        series = self._get_unique_column(col, role, column_index=column_index)
+        if not self._is_real_numeric_dtype(series.dtype):
             raise ValueError(f"{role} column {col!r} must contain real numeric values.")
 
         values = series.to_numpy(dtype=float, na_value=np.nan)
@@ -243,33 +278,65 @@ class PDSLasso:
             )
         return pd.Series(values, index=series.index, name=col)
 
-    def _validate_outcome(self) -> pd.Series:
+    def _validate_outcome(
+        self,
+        *,
+        column_index: dict[object, list[int]] | None = None,
+    ) -> pd.Series:
         """Return validated outcome values as float64."""
-        outcome = self._validate_numeric_column(self.y, "Outcome")
+        outcome = self._validate_numeric_column(
+            self.y, "Outcome", column_index=column_index
+        )
         if outcome.size == 0:
             raise ValueError(
                 f"Outcome column {self.y!r} must contain at least one observation."
             )
         return outcome
 
-    def _validate_controls(self) -> pd.DataFrame:
+    def _validate_controls(
+        self,
+        *,
+        column_index: dict[object, list[int]] | None = None,
+    ) -> pd.DataFrame:
         """Validate and normalize all candidate and always-include controls."""
         ordered_candidates = [] if self.control_cols is None else self.control_cols
         ordered_all = list(
             dict.fromkeys(ordered_candidates + self.control_always_include)
         )
+        if not ordered_all:
+            return pd.DataFrame(index=self.data.index)
+
+        index_map = self._build_column_index() if column_index is None else column_index
         candidate_set = set(ordered_candidates)
-        normalized: dict[str, pd.Series] = {}
+        dtypes = self.data.dtypes.to_numpy()
+        col_positions: list[int] = []
+        roles: list[str] = []
         for col in ordered_all:
             role = "Control" if col in candidate_set else "Always-include control"
-            normalized[col] = self._validate_numeric_column(col, role)
-        return pd.DataFrame(normalized, index=self.data.index)
+            pos = self._get_unique_column_position(col, role, column_index=index_map)
+            if not self._is_real_numeric_dtype(dtypes[pos]):
+                raise ValueError(
+                    f"{role} column {col!r} must contain real numeric values."
+                )
+            col_positions.append(pos)
+            roles.append(role)
+
+        values = self.data.iloc[:, col_positions].to_numpy(dtype=float, na_value=np.nan)
+        finite_cols = np.isfinite(values).all(axis=0)
+        if not finite_cols.all():
+            bad_idx = int(np.flatnonzero(~finite_cols)[0])
+            raise ValueError(
+                f"{roles[bad_idx]} column {ordered_all[bad_idx]!r} contains "
+                "missing or non-finite values."
+            )
+        return pd.DataFrame(values, index=self.data.index, columns=ordered_all)
 
     def prep_data(self) -> PDSData:
         """Prepare and return validated float64 response, treatment, and controls."""
-        y_vec = self._validate_outcome()
-        d_vec = self._validate_treatment()
-        controls_df = self._validate_controls()
+        column_index = self._build_column_index()
+        y_vec = self._validate_outcome(column_index=column_index)
+        d_vec = self._validate_treatment(column_index=column_index)
+        controls_df = self._validate_controls(column_index=column_index)
         X_ctrl = None if self.control_cols is None else controls_df[self.control_cols]
         return PDSData(y=y_vec, d=d_vec, X=X_ctrl)
 
@@ -286,9 +353,15 @@ class PDSLasso:
         ordered_pool = ordered_candidates + self.control_always_include
         return list(dict.fromkeys(col for col in ordered_pool if col in selected))
 
-    def _validate_treatment(self) -> pd.Series:
+    def _validate_treatment(
+        self,
+        *,
+        column_index: dict[object, list[int]] | None = None,
+    ) -> pd.Series:
         """Return treatment as floats after validating its data contract."""
-        treatment = self._validate_numeric_column(self.d, "Treatment")
+        treatment = self._validate_numeric_column(
+            self.d, "Treatment", column_index=column_index
+        )
         treatment_values = treatment.to_numpy(dtype=float)
         if treatment_values.size == 0 or np.all(
             treatment_values == treatment_values[0]
@@ -323,13 +396,18 @@ class PDSLasso:
                 f"Treatment column {self.d!r} is not identified in the {context}."
             )
 
-    def _validate_cluster_groups(self) -> pd.Series | None:
+    def _validate_cluster_groups(
+        self,
+        *,
+        column_index: dict[object, list[int]] | None = None,
+    ) -> pd.Series | None:
         """Return validated one-way cluster identifiers for final inference."""
         if self.cluster_cov is None:
             return None
         groups = self._get_unique_column(
             self.cluster_cov,
             "Cluster",
+            column_index=column_index,
             missing_exc=ValueError,
         )
         if groups.isna().any():
@@ -343,9 +421,16 @@ class PDSLasso:
             )
         return groups
 
-    def _validate_fixed_effect_column(self, fe_col_name: str) -> pd.Series:
+    def _validate_fixed_effect_column(
+        self,
+        fe_col_name: str,
+        *,
+        column_index: dict[object, list[int]] | None = None,
+    ) -> pd.Series:
         """Validate a fixed effect column and return it as categorical values."""
-        fe_raw = self._get_unique_column(fe_col_name, "Fixed effect")
+        fe_raw = self._get_unique_column(
+            fe_col_name, "Fixed effect", column_index=column_index
+        )
         if fe_raw.isna().any():
             raise ValueError(
                 f"Fixed effect column {fe_col_name!r} contains missing values."
@@ -356,15 +441,20 @@ class PDSLasso:
 
     def _build_fixed_effects_with_labels(
         self,
+        *,
+        column_index: dict[object, list[int]] | None = None,
     ) -> tuple[pd.DataFrame | None, list[tuple[str, int]]]:
         """Validate and one-hot-encode fixed effect columns with dummy counts."""
         if not self.fixed_effect_col:
             return None, []
 
+        index_map = self._build_column_index() if column_index is None else column_index
         all_fe_dummies = []
         fe_labels: list[tuple[str, int]] = []
         for fe_col_name in self.fixed_effect_col:  # fixed_effect_col is always a list
-            fe_cat = self._validate_fixed_effect_column(fe_col_name)
+            fe_cat = self._validate_fixed_effect_column(
+                fe_col_name, column_index=index_map
+            )
             dummies = pd.get_dummies(
                 fe_cat, prefix=fe_col_name, drop_first=True
             ).astype(float)
@@ -559,15 +649,18 @@ class PDSLasso:
                 when using the parametric penalty (see _run_lasso).
         """
 
-        d_vec = self._validate_treatment()
-        y_vec = self._validate_outcome()
-        controls_df = self._validate_controls()
-        cluster_groups = self._validate_cluster_groups()
+        column_index = self._build_column_index()
+        d_vec = self._validate_treatment(column_index=column_index)
+        y_vec = self._validate_outcome(column_index=column_index)
+        controls_df = self._validate_controls(column_index=column_index)
+        cluster_groups = self._validate_cluster_groups(column_index=column_index)
 
         # build partialling out matrix to residualise y,d,X for Lasso steps
         # partialling out always-include controls and fixed effects
         control_always_include = list(self.control_always_include)
-        fe_matrix, fe_labels = self._build_fixed_effects_with_labels()
+        fe_matrix, fe_labels = self._build_fixed_effects_with_labels(
+            column_index=column_index
+        )
         partial_out_matrix = self._build_partial_out_matrix(
             control_always_include, fe_matrix, controls_df
         )
@@ -583,8 +676,9 @@ class PDSLasso:
 
         else:
             # controls for lasso (excluding always-include controls)
+            always_include_set = set(control_always_include)
             lasso_cols = [
-                col for col in self.control_cols if col not in control_always_include
+                col for col in self.control_cols if col not in always_include_set
             ]
             X_lasso = controls_df[lasso_cols]
 
