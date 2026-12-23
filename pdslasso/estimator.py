@@ -24,9 +24,8 @@ from sklearn.linear_model import Lasso, LassoCV
 from statsmodels.regression.linear_model import RegressionResultsWrapper
 
 from pdslasso.inference import fit_final_ols
-from pdslasso.lasso import estimate_sigma, penalty_level, run_feasible_lasso
+from pdslasso.lasso import run_feasible_lasso
 from pdslasso.partial_out import (
-    build_fixed_effects,
     build_fixed_effects_with_labels,
     build_partial_out_matrix,
     partial_out,
@@ -166,26 +165,6 @@ class PDSLasso:
         ordered_pool = ordered_candidates + self.control_always_include
         return list(dict.fromkeys(col for col in ordered_pool if col in selected))
 
-    def _build_fixed_effects(self) -> pd.DataFrame | None:
-        """Convert fixed effect column(s) to an one-hot-encoded DataFrame."""
-        return build_fixed_effects(self.data, self.fixed_effect_col)
-
-    def _partial_out(
-        self,
-        values: pd.Series | pd.DataFrame | np.ndarray,
-        fe_matrix: pd.DataFrame | None,
-    ) -> pd.Series | pd.DataFrame | np.ndarray:
-        """Partial out a constant and any non-penalized controls using OLS."""
-        return partial_out(values, fe_matrix)
-
-    def _estimate_sigma(self, y_vec: np.ndarray | pd.Series) -> float:
-        """Estimate sigma for the parametric penalty if not provided."""
-        return estimate_sigma(y_vec, penalty_sigma=self.penalty_sigma)
-
-    def _penalty_level(self, n_obs: int, n_ctrl: int) -> float:
-        """Compute parametric penalty level from Belloni et al. (2014), eq. (2.12)."""
-        return penalty_level(n_obs, n_ctrl, self.penalty_c, self.penalty_gamma)
-
     def _run_lasso(
         self,
         X_ctrl: np.ndarray | pd.DataFrame,
@@ -267,9 +246,9 @@ class PDSLasso:
             X_lasso = controls_df[lasso_cols]
 
             # Residualize X, y, d with respect to FE and always-included controls
-            X_lasso_resid = self._partial_out(X_lasso, partial_out_matrix)
-            y_resid = self._partial_out(y_vec, partial_out_matrix)
-            d_resid = self._partial_out(d_vec, partial_out_matrix)
+            X_lasso_resid = partial_out(X_lasso, partial_out_matrix)
+            y_resid = partial_out(y_vec, partial_out_matrix)
+            d_resid = partial_out(d_vec, partial_out_matrix)
 
             if lasso_cols:
                 # Lasso 1: treatment on candidate controls
