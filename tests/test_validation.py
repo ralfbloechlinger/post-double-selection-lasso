@@ -295,7 +295,7 @@ def test_missing_fe_column_raises():
 
 
 def test_nan_in_outcome_raises():
-    """NaN in outcome should raise ValueError in Lasso step (sklearn rejects NaN)."""
+    """NaN in outcome should raise an outcome-specific ValueError."""
     rng = np.random.default_rng(42)
     n = 50
     x0 = rng.normal(size=n)
@@ -306,8 +306,11 @@ def test_nan_in_outcome_raises():
     df = pd.DataFrame({"y": y, "d": d, "x0": x0})
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"])
 
-    # sklearn Lasso raises ValueError for NaN inputs
-    assert_raises(ValueError, model.fit, match="Input.*contains NaN")
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Outcome column 'y' contains missing or non-finite values",
+    )
 
 
 def test_nan_in_treatment_raises():
@@ -330,7 +333,7 @@ def test_nan_in_treatment_raises():
 
 
 def test_nan_in_controls_propagates():
-    """NaN in controls should propagate to Lasso step."""
+    """NaN in controls should raise a control-specific ValueError."""
     rng = np.random.default_rng(42)
     n = 50
     x0 = rng.normal(size=n)
@@ -342,21 +345,15 @@ def test_nan_in_controls_propagates():
     df = pd.DataFrame({"y": y, "d": d, "x0": x0, "x1": x1})
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0", "x1"])
 
-    # Lasso with NaN values will typically fail or produce invalid results
-    # This tests that NaN is not silently ignored
-    try:
-        res = model.fit()
-        # If it doesn't raise, check that results are affected
-        coef = res.params["d"]
-        # Either NaN or the Lasso may have had issues
-        assert np.isnan(coef) or isinstance(coef, float)
-    except (ValueError, np.linalg.LinAlgError):
-        # Some versions may raise an error - that's acceptable behavior
-        pass
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Control column 'x0' contains missing or non-finite values",
+    )
 
 
 def test_all_nan_control_column():
-    """A control column that is entirely NaN should cause issues."""
+    """A control column that is entirely NaN should raise ValueError."""
     rng = np.random.default_rng(42)
     n = 50
     x0 = np.full(n, np.nan)  # All NaN
@@ -367,13 +364,11 @@ def test_all_nan_control_column():
     df = pd.DataFrame({"y": y, "d": d, "x0": x0, "x1": x1})
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0", "x1"])
 
-    # This should either raise an error or produce invalid results
-    try:
-        res = model.fit()
-        # If no error, coefficient should be invalid
-        assert np.isnan(res.params["d"]) or not np.isfinite(res.params["d"])
-    except (ValueError, np.linalg.LinAlgError, RuntimeError):
-        pass  # Raising an error is acceptable
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Control column 'x0' contains missing or non-finite values",
+    )
 
 
 # =============================================================================
@@ -967,6 +962,385 @@ def test_invalid_penalty_c_negative():
     )
     model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], penalty_c=-1.0)
     assert_raises(ValueError, model.fit, match="penalty_c must be positive")
+
+
+# =============================================================================
+# Estimation Sample Validation & Normalization Regressions
+# =============================================================================
+
+
+@pytest.mark.parametrize("bad_value", [np.nan, np.inf, -np.inf])
+def test_ols_only_nonfinite_outcome_raises(bad_value):
+    """OLS-only path (control_cols=None) rejects missing or infinite outcomes."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, bad_value, 3.0, 4.0, 5.0, 6.0],
+            "d": [0, 1, 0, 1, 0, 1],
+        }
+    )
+    model = PDSLasso(data=df, y="y", d="d", control_cols=None)
+
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Outcome column 'y' contains missing or non-finite values",
+    )
+
+
+@pytest.mark.parametrize("bad_value", [np.nan, np.inf, -np.inf])
+def test_nonfinite_always_include_control_raises(bad_value):
+    """Always-include controls must contain finite real numeric values."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.5, 3.1, 4.8, 5.2, 6.9],
+            "d": [0, 1, 0, 1, 0, 1],
+            "z": [0.5, bad_value, 1.5, 2.0, 2.5, 3.0],
+        }
+    )
+    model = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["z"],
+    )
+
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Always-include control column 'z' contains missing or non-finite values",
+    )
+
+
+@pytest.mark.parametrize("bad_value", [np.inf, -np.inf])
+def test_infinite_control_raises(bad_value):
+    """Candidate controls reject infinite values."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.5, 3.1, 4.8, 5.2, 6.9],
+            "d": [0, 1, 0, 1, 0, 1],
+            "x0": [0.5, bad_value, 1.5, 2.0, 2.5, 3.0],
+        }
+    )
+    model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"])
+
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Control column 'x0' contains missing or non-finite values",
+    )
+
+
+@pytest.mark.parametrize(
+    ("role", "column", "values", "kwargs"),
+    [
+        (
+            "Outcome",
+            "y",
+            ["1.0", "2.0", "3.0", "4.0", "5.0", "6.0"],
+            {"control_cols": None},
+        ),
+        (
+            "Outcome",
+            "y",
+            [1 + 0j, 2 + 1j, 3 + 0j, 4 + 0j, 5 + 0j, 6 + 0j],
+            {"control_cols": None},
+        ),
+        (
+            "Control",
+            "x0",
+            ["a", "b", "a", "b", "a", "b"],
+            {"control_cols": ["x0"]},
+        ),
+        (
+            "Control",
+            "x0",
+            pd.Categorical([0, 1, 0, 1, 0, 1]),
+            {"control_cols": ["x0"]},
+        ),
+        (
+            "Always-include control",
+            "z",
+            ["low", "high", "low", "high", "low", "high"],
+            {"control_cols": None, "control_always_include": ["z"]},
+        ),
+    ],
+)
+def test_non_real_numeric_outcome_or_controls_raise(role, column, values, kwargs):
+    """Outcome and control columns must be real numeric or Boolean."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.5, 3.1, 4.8, 5.2, 6.9],
+            "d": [0, 1, 0, 1, 0, 1],
+            "x0": [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
+            "z": [1.0, 0.5, 2.0, 1.5, 3.0, 2.5],
+        }
+    )
+    df[column] = values
+    model = PDSLasso(data=df, y="y", d="d", **kwargs)
+
+    assert_raises(
+        ValueError,
+        model.fit,
+        match=f"{role} column '{column}' must contain real numeric values",
+    )
+
+
+@pytest.mark.parametrize(
+    "fe_values",
+    [
+        ["a", "a", "b", "b", None, None],
+        [0.0, 0.0, 1.0, 1.0, np.nan, 1.0],
+        pd.Series(["g1", "g1", "g2", "g2", pd.NA, "g2"], dtype="string"),
+        pd.Categorical(["a", "a", "b", "b", None, "b"]),
+    ],
+)
+@pytest.mark.parametrize("control_cols", [None, ["x0"]])
+def test_missing_fixed_effect_labels_raise(fe_values, control_cols):
+    """Missing FE labels must raise ValueError rather than merging into reference."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.2, 3.1, 4.5, 5.0, 6.4],
+            "d": [0, 1, 0, 1, 0, 1],
+            "x0": [0.2, 0.8, 1.1, 1.9, 2.3, 2.7],
+            "fe": fe_values,
+        }
+    )
+    model = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=control_cols,
+        fixed_effect_col="fe",
+    )
+
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Fixed effect column 'fe' contains missing values",
+    )
+
+
+@pytest.mark.parametrize(
+    ("role", "dup_col", "kwargs"),
+    [
+        ("Outcome", "y", {"control_cols": None}),
+        ("Control", "x0", {"control_cols": ["x0"]}),
+        (
+            "Always-include control",
+            "z",
+            {"control_cols": None, "control_always_include": ["z"]},
+        ),
+        ("Fixed effect", "fe", {"control_cols": None, "fixed_effect_col": "fe"}),
+        ("Cluster", "cl", {"control_cols": None, "cluster_cov": "cl"}),
+    ],
+)
+def test_duplicate_dataframe_column_labels_raise_for_all_roles(role, dup_col, kwargs):
+    """Every active role must resolve to a single unique DataFrame column."""
+    base = pd.DataFrame(
+        {
+            "y": [1.0, 2.2, 3.1, 4.5, 5.0, 6.4],
+            "d": [0, 1, 0, 1, 0, 1],
+            "x0": [0.2, 0.8, 1.1, 1.9, 2.3, 2.7],
+            "z": [1.0, 0.3, 1.5, 0.7, 2.0, 1.2],
+            "fe": ["a", "a", "b", "b", "c", "c"],
+            "cl": [0, 0, 1, 1, 2, 2],
+        }
+    )
+    dup_df = pd.concat([base, base[[dup_col]]], axis=1)
+    model = PDSLasso(data=dup_df, y="y", d="d", **kwargs)
+
+    assert_raises(
+        ValueError,
+        model.fit,
+        match=f"{role} column '{dup_col}' must identify exactly one DataFrame column",
+    )
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        (
+            {"control_cols": ["x0", "x0"]},
+            "control_cols cannot contain duplicate column names",
+        ),
+        (
+            {"control_cols": None, "control_always_include": ["x0", "x0"]},
+            "control_always_include cannot contain duplicate column names",
+        ),
+        (
+            {"control_cols": None, "fixed_effect_col": ["fe", "fe"]},
+            "fixed_effect_col cannot contain duplicate column names",
+        ),
+    ],
+)
+def test_duplicate_names_in_role_arguments_raise(kwargs, match):
+    """Duplicate names inside role lists are rejected at initialization."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 3.0, 4.0],
+            "d": [0, 1, 0, 1],
+            "x0": [1.0, 2.0, 3.0, 4.0],
+            "fe": ["a", "a", "b", "b"],
+        }
+    )
+    assert_raises(ValueError, PDSLasso, data=df, y="y", d="d", match=match, **kwargs)
+
+
+def test_nullable_numeric_columns_across_roles_match_float64():
+    """Valid nullable Float64, Int64, and boolean columns work without mutating data."""
+    rng = np.random.default_rng(2026)
+    n = 80
+    x_int = rng.integers(-5, 6, size=n)
+    x_bool = rng.integers(0, 2, size=n).astype(bool)
+    z_int = rng.integers(0, 10, size=n)
+    fe = np.tile(["g0", "g1", "g2", "g3"], n // 4)
+    d_int = (0.4 * x_int + 0.8 * x_bool + rng.normal(size=n) > 0).astype(int)
+    y_float = (
+        2.5 * d_int
+        + 0.7 * x_int
+        - 1.1 * x_bool
+        + 0.3 * z_int
+        + rng.normal(scale=0.5, size=n)
+    )
+
+    df_nullable = pd.DataFrame(
+        {
+            "y": pd.Series(y_float, dtype="Float64"),
+            "d": pd.Series(d_int, dtype="Int64"),
+            "x_int": pd.Series(x_int, dtype="Int64"),
+            "x_bool": pd.Series(x_bool, dtype="boolean"),
+            "z_int": pd.Series(z_int, dtype="Int64"),
+            "fe": pd.Series(fe, dtype="string"),
+        }
+    )
+    df_float = pd.DataFrame(
+        {
+            "y": y_float.astype(float),
+            "d": d_int.astype(float),
+            "x_int": x_int.astype(float),
+            "x_bool": x_bool.astype(float),
+            "z_int": z_int.astype(float),
+            "fe": fe,
+        }
+    )
+
+    original_dtypes = df_nullable.dtypes.copy()
+
+    model_nullable = PDSLasso(
+        data=df_nullable,
+        y="y",
+        d="d",
+        control_cols=["x_int", "x_bool"],
+        control_always_include=["z_int"],
+        fixed_effect_col="fe",
+    )
+    res_nullable = model_nullable.fit()
+
+    model_float = PDSLasso(
+        data=df_float,
+        y="y",
+        d="d",
+        control_cols=["x_int", "x_bool"],
+        control_always_include=["z_int"],
+        fixed_effect_col="fe",
+    )
+    res_float = model_float.fit()
+
+    assert model_nullable.selected_controls == model_float.selected_controls
+    np.testing.assert_allclose(res_nullable.params["d"], res_float.params["d"])
+    np.testing.assert_allclose(res_nullable.bse["d"], res_float.bse["d"])
+    assert df_nullable.dtypes.equals(original_dtypes)
+
+    # Also verify OLS-only path with nullable y, d, and always-include controls
+    ols_nullable = PDSLasso(
+        data=df_nullable,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["z_int"],
+    ).fit()
+    ols_float = PDSLasso(
+        data=df_float,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["z_int"],
+    ).fit()
+    np.testing.assert_allclose(ols_nullable.params["d"], ols_float.params["d"])
+    np.testing.assert_allclose(ols_nullable.bse["d"], ols_float.bse["d"])
+
+
+def test_empty_dataframe_raises():
+    """Empty input DataFrame is rejected cleanly."""
+    df = pd.DataFrame(
+        {
+            "y": pd.Series([], dtype=float),
+            "d": pd.Series([], dtype=float),
+            "x0": pd.Series([], dtype=float),
+        }
+    )
+    model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"])
+    assert_raises(ValueError, model.fit)
+
+
+def test_prep_data_returns_normalized_float64_and_rejects_bad_inputs():
+    """prep_data uses the same validation and float64 normalization path as fit."""
+    df = pd.DataFrame(
+        {
+            "y": pd.Series([1.0, 2.0, 3.0, 4.0], dtype="Float64"),
+            "d": pd.Series([True, False, True, False], dtype="boolean"),
+            "x0": pd.Series([1, 2, 3, 4], dtype="Int64"),
+        }
+    )
+    prepared = PDSLasso(data=df, y="y", d="d", control_cols=["x0"]).prep_data()
+
+    assert prepared.y.dtype == np.dtype("float64")
+    assert prepared.d.dtype == np.dtype("float64")
+    assert prepared.X is not None
+    assert prepared.X["x0"].dtype == np.dtype("float64")
+
+    df_bad = df.copy()
+    df_bad.loc[0, "y"] = pd.NA
+    bad_model = PDSLasso(data=df_bad, y="y", d="d", control_cols=["x0"])
+    assert_raises(
+        ValueError,
+        bad_model.prep_data,
+        match="Outcome column 'y' contains missing or non-finite values",
+    )
+
+
+def test_nullable_control_with_pd_na_raises():
+    """Missing values in nullable control dtypes are rejected with column name."""
+    df = pd.DataFrame(
+        {
+            "y": pd.Series([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], dtype="Float64"),
+            "d": pd.Series([0, 1, 0, 1, 0, 1], dtype="Int64"),
+            "x_ok": pd.Series([True, False, True, False, True, False], dtype="boolean"),
+            "x_na": pd.Series([1, 2, pd.NA, 4, 5, 6], dtype="Int64"),
+        }
+    )
+    model = PDSLasso(data=df, y="y", d="d", control_cols=["x_ok", "x_na"])
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Control column 'x_na' contains missing or non-finite values",
+    )
+
+
+def test_unrelated_duplicate_columns_do_not_break_active_roles():
+    """Duplicate labels on unused columns do not interfere with unique active roles."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.5, 3.1, 4.8, 5.2, 6.9],
+            "d": [0, 1, 0, 1, 0, 1],
+            "x0": [0.5, 1.0, 1.5, 2.0, 2.5, 3.0],
+            "unused": [10.0, 20.0, 30.0, 40.0, 50.0, 60.0],
+        }
+    )
+    df_with_unused_dup = pd.concat([df, df[["unused"]]], axis=1)
+    res = PDSLasso(data=df_with_unused_dup, y="y", d="d", control_cols=["x0"]).fit()
+    assert np.isfinite(res.params["d"])
 
 
 # =============================================================================
