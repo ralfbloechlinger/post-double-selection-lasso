@@ -12,6 +12,13 @@
 #     name: python3
 # ---
 
+# %% [markdown]
+# # Post-Double-Selection Lasso Walkthrough
+#
+# This notebook demonstrates `PDSLasso` on simulated high-dimensional data and
+# compares its sampling distribution against standard `LassoCV` and unadjusted
+# OLS in a Monte Carlo experiment.
+
 # %%
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -20,53 +27,57 @@ import statsmodels.api as sm
 from sklearn.linear_model import LassoCV
 from sklearn.preprocessing import StandardScaler
 
-import pdslasso
+from pdslasso import PDSLasso, simulate_pds_data
 
-print(pdslasso.__file__)
+# %% [markdown]
+# ## Single Simulated Dataset
 
 # %%
-# example with simulated data
-BETA = 3
+BETA = 3.0
 
-df, meta = pdslasso.sim_data.simulate_pds_data(true_effect=BETA)
+df, meta = simulate_pds_data(true_effect=BETA)
 control_cols = [col for col in df.columns if col.startswith("x")]
 y_col = "y"
 d_col = "d"
 
 print(df.head())
 
-pds_lasso_obj = pdslasso.PDSLasso(df, y_col, d_col, control_cols)
-
+pds_lasso_obj = PDSLasso(df, y_col, d_col, control_cols)
 fit_lasso = pds_lasso_obj.fit()
-print(pds_lasso_obj.selected_controls)
+
+print("Selected controls:", pds_lasso_obj.selected_controls)
 fit_lasso.summary()
 
+# %% [markdown]
+# ## Monte Carlo Comparison: PDS-Lasso vs. Regular Lasso vs. OLS
+
 # %%
-# monte carlo simulation
 beta_hat_list = []
 
 N_sim = 500
 
 for i in range(N_sim):
-    df, meta = pdslasso.sim_data.simulate_pds_data(true_effect=BETA, random_seed=i)
+    df, meta = simulate_pds_data(true_effect=BETA, random_seed=i)
     control_cols = [col for col in df.columns if col.startswith("x")]
     y_col = "y"
     d_col = "d"
 
-    pds_lasso_obj = pdslasso.PDSLasso(df, y_col, d_col, control_cols)
+    pds_lasso_obj = PDSLasso(df, y_col, d_col, control_cols)
     fit_lasso = pds_lasso_obj.fit()
     beta_hat_pds = fit_lasso.params["d"]
 
-    # regular lasso
-    X_controls = pd.DataFrame(StandardScaler().fit_transform(df[control_cols]))
-    X_controls.columns = control_cols
+    # Regular Lasso with standardized controls
+    X_controls = pd.DataFrame(
+        StandardScaler().fit_transform(df[control_cols]),
+        columns=control_cols,
+    )
     X = pd.concat([df[d_col], X_controls], axis=1)
     y = df[y_col]
 
     regular_lasso = LassoCV().fit(X, y)
     beta_hat_lasso = regular_lasso.coef_[0]
 
-    # regular regression
+    # Regular OLS without controls
     regular_reg = sm.OLS(endog=y, exog=sm.add_constant(df[d_col])).fit()
     beta_hat_ols = regular_reg.params["d"]
 
@@ -80,13 +91,15 @@ for i in range(N_sim):
 
 beta_hat_df = pd.DataFrame(beta_hat_list)
 
+# %% [markdown]
+# ## Sampling Distributions
+
 # %%
-# plot distributions of estimates
 plt.figure(figsize=(10, 6))
 sns.kdeplot(beta_hat_df["pds"], label="Post-double-selection Lasso")
 sns.kdeplot(beta_hat_df["lasso"], label="Regular Lasso")
 sns.kdeplot(beta_hat_df["ols"], label="Regular OLS (no controls)")
-plt.axvline(BETA, color="black", linestyle="--", label="true effect")
+plt.axvline(BETA, color="black", linestyle="--", label="True effect")
 plt.legend()
 plt.title(f"Distributions of estimates over {N_sim} simulations")
 plt.xlabel("Estimated effect")
