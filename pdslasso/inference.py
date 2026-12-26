@@ -55,7 +55,16 @@ def _fit_equilibrated_ols(
     cov_type: str | None,
     cluster_groups: pd.Series | None,
 ) -> RegressionResultsWrapper:
-    """Fit full-rank OLS with column-equilibrated QR for scale-invariant inference."""
+    """Fit verified full-rank OLS via column-equilibrated QR for scale invariance.
+
+    Replaces ``sm.OLS.fit()``'s unscaled SVD pseudoinverse, which can truncate
+    small-scale columns when regressors differ by many orders of magnitude.
+    Each column is normalized to unit l2 norm (``X_eq = X @ D^-1``), factored
+    with reduced QR, mapped back to original units (``X^+ = D^-1 @ R^-1 @ Q^T``),
+    and passed to ``statsmodels`` ``OLSResults`` via the same model attributes
+    ``OLS.fit()`` populates (``pinv_wexog``, ``normalized_cov_params``,
+    ``wexog_singular_values``, ``rank``, ``_df_model``, ``df_resid``).
+    """
     fin_reg = sm.OLS(y_vec, X_design)
     wexog = fin_reg.wexog
     n_obs, n_params = wexog.shape
