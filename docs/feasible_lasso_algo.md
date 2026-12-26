@@ -173,60 +173,75 @@ For `k = 0, 1, ..., K-1`:
 
    - `ℓ_{k+1} = np.maximum(ℓ_{k+1}, eps)`.
 
-5) **Check convergence**
+5) **Check convergence (scale-invariant relative criterion)**
 
-   - Compute `delta = max_j |ℓ_{j,k+1} - ℓ_{j,k}|`.
-   - If `delta <= ν`, stop and return `ℓ_{k+1}`.
+   To ensure invariance to arbitrary positive rescalings of controls or responses, `pdslasso/lasso.py` runs the iteration on RMS-normalized active columns $\bar X_j = X_j / \mathrm{rms}(X_j)$ and $\bar y = y / \mathrm{rms}(y)$ (which is mathematically equivalent to the weighted Lasso objective above), applies `eps` as a relative floor on the normalized loadings $\bar\ell$, and checks the relative change:
 
-Output:
+   $$
+   \delta_k = \max_{j \in \text{active}} \frac{|\bar\ell_{j,k+1} - \bar\ell_{j,k}|}{\max(\bar\ell_{j,k}, \bar\ell_{j,k+1}, \varepsilon)}.
+   $$
 
-- final loadings `ℓ_hat`
-- optionally: the final Lasso fit and selected set from the last iteration.
+   - If $\delta_k \le \nu$ (`tol`), stop with `converged = True`.
+   - If the iteration limit `max_iter` is reached without satisfying $\delta_k \le \nu$, stop with `converged = False`.
+
+### Stopping and final-fit convention (Appendix A alignment)
+
+In Belloni, Chernozhukov, and Hansen (2014) Appendix A (Algorithm 1), each iteration $k$ computes Post-Lasso residuals from the Lasso fit using loadings $\ell_k$, updates to $\ell_{k+1}$, and stops once the loading change is within $\nu$ or the iteration cap is reached. In `pdslasso/lasso.py`:
+
+- Up to `max_iter` Lasso fits are executed (`max_iter` must be a positive integer).
+- The returned `FeasibleLassoResult` (`model`, `selected`, `loadings`, `converged`, `n_iter`, `max_rel_change`) stores the exact original-scale `loadings` used to fit the returned `model` (so `model.coef_[active] / loadings[active]` matches the unscaled Lasso coefficients $\hat\beta$). When the loop converges to a fixed support, $\ell_{k+1} = \ell_k$ identically ($\delta_k = 0$).
+- Absorbed/zero candidate columns ($\mathrm{rms}(X_j) = 0$) are excluded from the active Lasso solve and assigned zero coefficient and zero loading; a zero residual response ($\mathrm{rms}(y) = 0$) returns an empty selection with `converged = True` and `n_iter = 0`.
+- An exact noiseless Post-Lasso fit stops immediately with `converged = True` (preventing loadings from collapsing to `eps`), while a saturated Post-Lasso fit ($s_k \ge n$) stops with `converged = False`.
 
 ### 4.4 Pseudocode
 
 ```python
-def feasible_loadings(y, X, c=1.1, gamma=0.05, K=6, nu=1e-4, eps=1e-12):
+def fit_feasible_lasso(y, X, c=1.1, gamma=0.05, K=6, nu=1e-4, eps=1e-12):
     n, p = X.shape
 
-    # init residuals e0
-    e = y  # if y already partialled out; else use y - y.mean()
+    # Detect zero response or absorbed/zero columns; normalize active columns to unit RMS
+    y_scale = rms(y)
+    x_scales = np.array([rms(X[:, j]) for j in range(p)])
+    active = x_scales > 0
+    if y_scale == 0 or not np.any(active):
+        return zero_result(p)
 
-    # init loadings
-    l = np.sqrt(np.mean((X**2) * (e[:, None]**2), axis=0))
-    l = np.maximum(l, eps)
+    X_norm = X[:, active] / x_scales[active]
+    y_norm = y / y_scale
 
-    for k in range(K):
-        # penalty level
-        lam = 2 * c * np.sqrt(n) * norm.ppf(1 - gamma/(2*p))
-        alpha = lam / (2*n)
+    # Initial normalized loadings (y already partialled out on constant/FE/forced controls)
+    l_bar = np.maximum(np.sqrt(np.mean((X_norm**2) * (y_norm[:, None]**2), axis=0)), eps)
+    lam = 2 * c * np.sqrt(n) * norm.ppf(1 - gamma / (2 * p))
+    alpha = lam / (2 * n)
 
-        # weighted lasso via rescaling
-        Xs = X / l
-        theta = Lasso(alpha=alpha, fit_intercept=False, max_iter=10000).fit(Xs, y).coef_
-        beta = theta / l
-        T = np.flatnonzero(beta != 0)
+    converged = False
+    for iteration in range(1, K + 1):
+        fit = Lasso(alpha=alpha, fit_intercept=False, max_iter=10000).fit(X_norm / l_bar, y_norm)
+        beta_bar = fit.coef_ / l_bar
+        T = np.flatnonzero(beta_bar != 0)
         s = len(T)
+        used_l_bar = l_bar.copy()
 
-        # post-lasso residuals
-        if s == 0:
-            e = y
-        else:
-            XT = X[:, T]
-            b_pl, *_ = np.linalg.lstsq(XT, y, rcond=None)
-            e = y - XT @ b_pl
+        if s >= n:  # saturated Post-Lasso
+            break
 
-        # loading update + df correction
-        l_new = np.sqrt(np.mean((X**2) * (e[:, None]**2), axis=0))
-        l_new *= np.sqrt(n / max(n - s, 1))
-        l_new = np.maximum(l_new, eps)
+        resid = post_lasso_residuals(X_norm, y_norm, T)
+        if rms(resid) <= rank_tol:  # exact noiseless fit
+            converged = True
+            break
 
-        if np.max(np.abs(l_new - l)) <= nu:
-            return l_new
+        l_bar_new = np.sqrt(np.mean((X_norm**2) * (resid[:, None]**2), axis=0))
+        l_bar_new *= np.sqrt(n / (n - s))
+        l_bar_new = np.maximum(l_bar_new, eps)
 
-        l = l_new
+        rel_diff = np.max(np.abs(l_bar_new - l_bar) / np.maximum(np.maximum(l_bar, l_bar_new), eps))
+        if rel_diff <= nu:
+            converged = True
+            break
+        l_bar = l_bar_new
 
-    return l
+    loadings = x_scales[active] * y_scale * used_l_bar
+    return fit, T, loadings, converged, iteration
 ```
 
 ---

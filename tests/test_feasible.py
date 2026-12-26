@@ -1,8 +1,10 @@
 #!/usr/bin/env python
 import numpy as np
 import pandas as pd
+import pytest
 
 from pdslasso import PDSLasso
+from pdslasso.lasso import fit_feasible_lasso
 from pdslasso.sim_data import simulate_pds_data
 
 
@@ -286,6 +288,256 @@ def test_summary_handles_multiple_fixed_effect_columns() -> None:
     )
     assert "Includes FE for fe (5 absorbed dummies)." in summary_text
     assert "Includes FE for fe_alt (1 absorbed dummies)." in summary_text
+
+
+def test_rescaling_controls_by_1e_minus_5_preserves_selection_and_effect() -> None:
+    """Scale-invariant stopping preserves selections and estimates under 1e-5 scaling."""
+    rng = np.random.default_rng(7)
+    n, p = 300, 40
+    X = rng.normal(size=(n, p))
+    d = 0.6 * X[:, 0] + 0.5 * X[:, 1] + rng.normal(scale=0.5, size=n)
+    y = 2.0 * d + 2.5 * X[:, 0] + 0.35 * X[:, 2] + rng.normal(scale=0.5, size=n)
+    control_cols = [f"x{i}" for i in range(p)]
+    df = pd.DataFrame(X, columns=control_cols).assign(d=d, y=y)
+
+    df_scaled = df.copy()
+    df_scaled[control_cols] = df_scaled[control_cols] * 1e-5
+
+    base_model = PDSLasso(data=df, y="y", d="d", control_cols=control_cols)
+    base_res = base_model.fit()
+
+    scaled_model = PDSLasso(data=df_scaled, y="y", d="d", control_cols=control_cols)
+    scaled_res = scaled_model.fit()
+
+    assert scaled_model.selected_controls == base_model.selected_controls
+    assert scaled_model.first_stage_converged is True
+    assert scaled_model.second_stage_converged is True
+    assert scaled_model.first_stage_n_iter == base_model.first_stage_n_iter
+    assert scaled_model.second_stage_n_iter == base_model.second_stage_n_iter
+    np.testing.assert_allclose(
+        scaled_res.params["d"], base_res.params["d"], rtol=1e-10, atol=1e-10
+    )
+    np.testing.assert_allclose(
+        scaled_res.bse["d"], base_res.bse["d"], rtol=1e-10, atol=1e-10
+    )
+
+
+@pytest.mark.parametrize(
+    ("scale_x", "scale_d", "scale_y"),
+    [
+        (1e-8, 1e-8, 1e-8),
+        (1e8, 1e8, 1e8),
+        (1e-8, 1e8, 1e-4),
+        (1e8, 1e-8, 1e4),
+    ],
+)
+def test_extreme_treatment_control_and_nuisance_scales(
+    scale_x: float,
+    scale_d: float,
+    scale_y: float,
+) -> None:
+    """Selection, convergence, treatment coef, and SE are invariant to extreme scales."""
+    rng = np.random.default_rng(42)
+    n = 200
+    groups = np.repeat(np.arange(5), 40)
+    x_abs = groups.astype(float)
+    x_sig = rng.normal(size=n)
+    z_always = rng.normal(size=n)
+    d_base = 1.2 * x_sig + 0.4 * z_always + rng.normal(scale=0.5, size=n)
+    y_base = 2.0 * d_base + 1.0 * x_sig - 0.6 * z_always + rng.normal(scale=0.5, size=n)
+
+    base_df = pd.DataFrame(
+        {
+            "y": y_base,
+            "d": d_base,
+            "x_abs": x_abs,
+            "x_sig": x_sig,
+            "z_always": z_always,
+            "fe": pd.Categorical(groups),
+        }
+    )
+    base_model = PDSLasso(
+        data=base_df,
+        y="y",
+        d="d",
+        control_cols=["x_abs", "x_sig"],
+        control_always_include=["z_always"],
+        fixed_effect_col="fe",
+    )
+    base_res = base_model.fit()
+
+    scaled_df = pd.DataFrame(
+        {
+            "y": y_base * scale_y,
+            "d": d_base * scale_d,
+            "x_abs": x_abs * scale_x,
+            "x_sig": x_sig * scale_x,
+            "z_always": z_always * scale_x,
+            "fe": pd.Categorical(groups),
+        }
+    )
+    scaled_model = PDSLasso(
+        data=scaled_df,
+        y="y",
+        d="d",
+        control_cols=["x_abs", "x_sig"],
+        control_always_include=["z_always"],
+        fixed_effect_col="fe",
+    )
+    scaled_res = scaled_model.fit()
+
+    assert scaled_model.selected_controls == base_model.selected_controls
+    assert "x_abs" not in scaled_model.selected_controls
+    assert scaled_model.first_stage_converged is True
+    assert scaled_model.second_stage_converged is True
+    np.testing.assert_allclose(
+        scaled_res.params["d"] * (scale_d / scale_y),
+        base_res.params["d"],
+        rtol=1e-10,
+        atol=1e-10,
+    )
+    np.testing.assert_allclose(
+        scaled_res.bse["d"] * (scale_d / scale_y),
+        base_res.bse["d"],
+        rtol=1e-10,
+        atol=1e-10,
+    )
+
+
+def test_stage_convergence_and_loadings_metadata_are_exposed() -> None:
+    """PDSLasso exposes loadings, convergence, and iteration counts per stage."""
+    df = _make_fe_zero_control_data()
+    model = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=["x_group", "x_noise"],
+        fixed_effect_col="fe",
+    )
+    model.fit()
+
+    assert model.first_stage_converged is True
+    assert model.second_stage_converged is True
+    assert model.first_stage_n_iter is not None and model.first_stage_n_iter >= 1
+    assert model.second_stage_n_iter is not None and model.second_stage_n_iter >= 1
+    assert model.first_stage_loadings is not None
+    assert model.second_stage_loadings is not None
+    assert list(model.first_stage_loadings.index) == ["x_group", "x_noise"]
+    assert model.first_stage_loadings["x_group"] == 0.0
+    assert model.first_stage_loadings["x_noise"] > 0.0
+    assert model.second_stage_loadings["x_group"] == 0.0
+    assert model.second_stage_loadings["x_noise"] > 0.0
+
+
+def test_nonconvergent_single_iteration_reports_false_and_used_loadings() -> None:
+    """Stopping at max_iter=1 before convergence records converged=False and initial loadings."""
+    rng = np.random.default_rng(7)
+    n, p = 300, 40
+    X = rng.normal(size=(n, p))
+    X = X - X.mean(axis=0)
+    y = 2.5 * X[:, 0] + 0.35 * X[:, 2] + rng.normal(scale=0.5, size=n)
+    y = y - y.mean()
+    names = [f"x{i}" for i in range(p)]
+
+    result = fit_feasible_lasso(X, y, names, max_iter=1, tol=1e-6)
+    expected_init_loadings = np.sqrt(np.mean((X**2) * (y[:, None] ** 2), axis=0))
+
+    assert result.converged is False
+    assert result.n_iter == 1
+    assert result.max_rel_change > 1e-6
+    np.testing.assert_allclose(result.loadings, expected_init_loadings, rtol=1e-12)
+
+
+def test_degenerate_zero_outcome_and_all_absorbed_controls() -> None:
+    """Zero residual outcome or fully absorbed controls terminate cleanly."""
+    rng = np.random.default_rng(11)
+    n = 60
+    groups = np.repeat(np.arange(3), 20)
+    d = rng.normal(size=n)
+    x_abs = groups.astype(float)
+    df = pd.DataFrame(
+        {
+            "y": np.full(n, 3.0),
+            "d": d,
+            "x_abs": x_abs,
+            "x_sig": rng.normal(size=n),
+            "fe": pd.Categorical(groups),
+        }
+    )
+
+    model_const_y = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=["x_abs", "x_sig"],
+        fixed_effect_col="fe",
+    )
+    res_const_y = model_const_y.fit()
+    assert np.isclose(res_const_y.params["d"], 0.0, atol=1e-12)
+    assert model_const_y.second_stage_converged is True
+    assert model_const_y.second_stage_n_iter == 0
+    assert model_const_y.second_stage_loadings is not None
+    assert (model_const_y.second_stage_loadings == 0.0).all()
+
+    df_all_abs = df.assign(y=2.0 * d + rng.normal(scale=0.5, size=n))
+    model_all_abs = PDSLasso(
+        data=df_all_abs,
+        y="y",
+        d="d",
+        control_cols=["x_abs"],
+        fixed_effect_col="fe",
+    )
+    res_all_abs = model_all_abs.fit()
+    assert model_all_abs.selected_controls == []
+    assert model_all_abs.first_stage_converged is True
+    assert model_all_abs.first_stage_n_iter == 0
+    assert np.isfinite(res_all_abs.params["d"])
+
+
+def test_exact_noiseless_and_saturated_post_lasso_edge_cases() -> None:
+    """Noiseless exact fit converges cleanly; saturated Post-Lasso flags non-convergence."""
+    rng = np.random.default_rng(19)
+    n = 80
+    X = rng.normal(size=(n, 5))
+    X = X - X.mean(axis=0)
+    y_exact = 3.0 * X[:, 0]
+    names = [f"x{i}" for i in range(5)]
+
+    res_exact = fit_feasible_lasso(X, y_exact, names)
+    assert res_exact.selected == ["x0"]
+    assert res_exact.converged is True
+    assert np.all(res_exact.loadings > 0.0)
+
+    # Saturated Post-Lasso: p > n with tiny penalty selects >= n columns
+    X_sat = rng.normal(size=(12, 30))
+    X_sat = X_sat - X_sat.mean(axis=0)
+    y_sat = rng.normal(size=12)
+    y_sat = y_sat - y_sat.mean()
+    res_sat = fit_feasible_lasso(
+        X_sat,
+        y_sat,
+        [f"x{i}" for i in range(30)],
+        penalty_c=1e-8,
+        max_iter=6,
+    )
+    assert res_sat.converged is False
+
+
+def test_no_selection_fit_clears_stage_diagnostics() -> None:
+    """No-selection fits set stage models, loadings, and convergence flags to None."""
+    rng = np.random.default_rng(23)
+    df = pd.DataFrame({"y": rng.normal(size=40), "d": rng.normal(size=40)})
+    model = PDSLasso(data=df, y="y", d="d", control_cols=None)
+    model.fit()
+
+    assert model.first_stage_lasso is None
+    assert model.second_stage_lasso is None
+    assert model.first_stage_loadings is None
+    assert model.second_stage_loadings is None
+    assert model.first_stage_converged is None
+    assert model.second_stage_converged is None
+    assert model.first_stage_n_iter is None
+    assert model.second_stage_n_iter is None
 
 
 def main() -> None:

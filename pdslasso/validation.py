@@ -241,25 +241,107 @@ def validate_fixed_effect_column(
     return fe_raw
 
 
+def default_rank_tolerance(n_obs: int, n_cols: int) -> float:
+    """Return a consistent relative tolerance for scale-aware rank checks."""
+    return max(1e-12, float(max(n_obs, n_cols, 1)) * float(np.finfo(float).eps) * 100.0)
+
+
+def _normalize_column(col: np.ndarray) -> tuple[np.ndarray | None, float]:
+    """Return a unit-l2-norm copy of ``col`` and its l2 norm without overflow."""
+    max_abs = float(np.max(np.abs(col))) if col.size > 0 else 0.0
+    if max_abs == 0.0:
+        return None, 0.0
+    scaled = col / max_abs
+    scaled_norm = float(np.linalg.norm(scaled))
+    if scaled_norm == 0.0:
+        return None, 0.0
+    return scaled / scaled_norm, max_abs * scaled_norm
+
+
+def select_full_rank_basis(
+    matrix: np.ndarray,
+    *,
+    tol: float | None = None,
+) -> tuple[np.ndarray, list[int]]:
+    """Build a scale-aware orthonormal basis and return kept column indices.
+
+    Columns are processed in order using overflow-safe unit-norm scaling and
+    two-pass Modified Gram-Schmidt orthogonalization so rescaling any column
+    leaves rank decisions invariant.
+    """
+    arr = np.asarray(matrix, dtype=float)
+    if arr.ndim == 1:
+        arr = arr.reshape(-1, 1)
+    n_obs, n_cols = arr.shape
+    if n_obs == 0 or n_cols == 0:
+        return np.empty((n_obs, 0), dtype=float), []
+
+    rank_tol = default_rank_tolerance(n_obs, n_cols) if tol is None else float(tol)
+    basis_cols: list[np.ndarray] = []
+    kept_indices: list[int] = []
+    basis_mat = np.empty((n_obs, 0), dtype=float)
+
+    for col_idx in range(n_cols):
+        unit_col, _ = _normalize_column(arr[:, col_idx])
+        if unit_col is None:
+            continue
+
+        residual = unit_col
+        if basis_cols:
+            # Two-pass projection maintains orthogonality to machine precision.
+            residual = residual - basis_mat @ (basis_mat.T @ residual)
+            residual = residual - basis_mat @ (basis_mat.T @ residual)
+
+        resid_norm = float(np.linalg.norm(residual))
+        if resid_norm > rank_tol:
+            q_col = residual / resid_norm
+            basis_cols.append(q_col)
+            kept_indices.append(col_idx)
+            basis_mat = np.column_stack(basis_cols)
+
+    return basis_mat, kept_indices
+
+
+def is_column_independent(
+    column: np.ndarray,
+    basis: np.ndarray,
+    *,
+    tol: float,
+) -> bool:
+    """Return True if ``column`` increases numerical rank over ``basis``."""
+    unit_col, _ = _normalize_column(np.asarray(column, dtype=float).ravel())
+    if unit_col is None:
+        return False
+
+    residual = unit_col
+    if basis.size > 0:
+        residual = residual - basis @ (basis.T @ residual)
+        residual = residual - basis @ (basis.T @ residual)
+
+    return float(np.linalg.norm(residual)) > tol
+
+
 def validate_treatment_identification(
     treatment: pd.Series,
     d_name: str,
     nuisance: pd.DataFrame | None,
     context: str,
+    *,
+    tol: float | None = None,
 ) -> None:
-    """Require treatment to increase numerical rank over nuisance terms."""
-    treatment_values = treatment.to_numpy(dtype=float).reshape(-1, 1)
-    const_col = np.ones((len(treatment), 1), dtype=float)
+    """Require treatment to increase scale-aware numerical rank over nuisance terms."""
+    treatment_values = treatment.to_numpy(dtype=float)
+    n_obs = treatment_values.shape[0]
+    const_col = np.ones((n_obs, 1), dtype=float)
     if nuisance is None or nuisance.shape[1] == 0:
         nuisance_values = const_col
     else:
         nuisance_values = np.column_stack([const_col, nuisance.to_numpy(dtype=float)])
 
-    nuisance_rank = np.linalg.matrix_rank(nuisance_values)
-    full_rank = np.linalg.matrix_rank(
-        np.column_stack([nuisance_values, treatment_values])
-    )
-    if full_rank <= nuisance_rank:
+    total_cols = nuisance_values.shape[1] + 1
+    rank_tol = default_rank_tolerance(n_obs, total_cols) if tol is None else float(tol)
+    basis, _ = select_full_rank_basis(nuisance_values, tol=rank_tol)
+    if not is_column_independent(treatment_values, basis, tol=rank_tol):
         raise ValueError(
             f"Treatment column {d_name!r} is not identified in the {context}."
         )

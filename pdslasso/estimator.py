@@ -24,7 +24,11 @@ from sklearn.linear_model import Lasso, LassoCV
 from statsmodels.regression.linear_model import RegressionResultsWrapper
 
 from pdslasso.inference import fit_final_ols
-from pdslasso.lasso import run_feasible_lasso
+from pdslasso.lasso import (
+    FeasibleLassoResult,
+    fit_feasible_lasso,
+    validate_lasso_hyperparams,
+)
 from pdslasso.partial_out import (
     build_fixed_effects_with_labels,
     build_partial_out_matrix,
@@ -123,6 +127,7 @@ class PDSLasso:
         self.feasible_lasso_eps = feasible_lasso_eps
         self.cov_type = cov_type
         self.cluster_cov = cluster_cov
+        self._last_lasso_result: FeasibleLassoResult | None = None
 
         validate_column_roles(
             y=self.y,
@@ -172,7 +177,7 @@ class PDSLasso:
         feature_names: list[str],
     ) -> tuple[Lasso | LassoCV, list[str]]:
         """Run feasible Lasso with penalty loadings and return fitted model and selected controls."""
-        return run_feasible_lasso(
+        result = fit_feasible_lasso(
             X_ctrl=X_ctrl,
             y_vec=y_vec,
             feature_names=feature_names,
@@ -182,6 +187,44 @@ class PDSLasso:
             max_iter=self.feasible_lasso_max_iter,
             tol=self.feasible_lasso_tol,
             eps=self.feasible_lasso_eps,
+        )
+        self._last_lasso_result = result
+        return result.model, result.selected
+
+    def _run_lasso_stage(
+        self,
+        X_ctrl: pd.DataFrame,
+        y_vec: pd.Series,
+        feature_names: list[str],
+    ) -> tuple[
+        Lasso | LassoCV | None,
+        list[str],
+        pd.Series | None,
+        bool | None,
+        int | None,
+    ]:
+        """Run a single feasible-Lasso selection stage and capture stage diagnostics."""
+        self._last_lasso_result = None
+        lasso_model, selected_cols = self._run_lasso(
+            X_ctrl=X_ctrl,
+            y_vec=y_vec,
+            feature_names=feature_names,
+        )
+        stage_res = self._last_lasso_result
+        self._last_lasso_result = None
+        if stage_res is None:
+            return lasso_model, selected_cols, None, None, None
+        loadings_series = pd.Series(
+            stage_res.loadings,
+            index=feature_names,
+            dtype=float,
+        )
+        return (
+            lasso_model,
+            selected_cols,
+            loadings_series,
+            stage_res.converged,
+            stage_res.n_iter,
         )
 
     def fit(self) -> RegressionResultsWrapper:
@@ -196,8 +239,8 @@ class PDSLasso:
                 effect columns are missing from data.
             ValueError: If required columns are duplicated, non-numeric,
                 non-finite, contain missing fixed-effect or cluster labels,
-                treatment identification fails, or penalty settings are invalid
-                when using the parametric penalty (see _run_lasso).
+                treatment identification fails, residual degrees of freedom are
+                non-positive, or feasible Lasso hyperparameters are invalid.
         """
         column_index = build_column_index(self.data)
         d_vec = validate_treatment(self.data, self.d, column_index=column_index)
@@ -215,10 +258,18 @@ class PDSLasso:
         # Build partialling-out matrix to residualize y, d, X for Lasso steps
         # (always-include controls and fixed effects).
         control_always_include = list(self.control_always_include)
+        reserved_names: set[str] = {
+            self.y,
+            self.d,
+            "const",
+            *control_always_include,
+            *([] if self.control_cols is None else self.control_cols),
+        }
         fe_matrix, fe_labels = build_fixed_effects_with_labels(
             self.data,
             self.fixed_effect_col,
             column_index=column_index,
+            reserved_names=reserved_names,
         )
         partial_out_matrix = build_partial_out_matrix(
             self.data,
@@ -234,10 +285,27 @@ class PDSLasso:
             "partialled-out treatment equation",
         )
 
+        lasso_1: Lasso | LassoCV | None = None
+        lasso_2: Lasso | LassoCV | None = None
+        loadings_1: pd.Series | None = None
+        loadings_2: pd.Series | None = None
+        converged_1: bool | None = None
+        converged_2: bool | None = None
+        n_iter_1: int | None = None
+        n_iter_2: int | None = None
+
         # No controls => simple OLS
         if self.control_cols is None:
             selected_conts = self._ordered_selected_controls([], [])
         else:
+            validate_lasso_hyperparams(
+                lasso_penalty_cv=self.lasso_penalty,
+                penalty_c=self.penalty_c,
+                penalty_gamma=self.penalty_gamma,
+                max_iter=self.feasible_lasso_max_iter,
+                tol=self.feasible_lasso_tol,
+                eps=self.feasible_lasso_eps,
+            )
             # Controls for Lasso (excluding always-include controls)
             always_include_set = set(control_always_include)
             lasso_cols = [
@@ -251,26 +319,36 @@ class PDSLasso:
             d_resid = partial_out(d_vec, partial_out_matrix)
 
             if lasso_cols:
+                assert isinstance(X_lasso_resid, pd.DataFrame)
+                assert isinstance(d_resid, pd.Series)
+                assert isinstance(y_resid, pd.Series)
                 # Lasso 1: treatment on candidate controls
-                lasso_1, selected_cols_d_on_X = self._run_lasso(
+                (
+                    lasso_1,
+                    selected_cols_d_on_X,
+                    loadings_1,
+                    converged_1,
+                    n_iter_1,
+                ) = self._run_lasso_stage(
                     X_ctrl=X_lasso_resid,
                     y_vec=d_resid,
                     feature_names=lasso_cols,
                 )
                 # Lasso 2: outcome on candidate controls
-                lasso_2, selected_cols_y_on_X = self._run_lasso(
+                (
+                    lasso_2,
+                    selected_cols_y_on_X,
+                    loadings_2,
+                    converged_2,
+                    n_iter_2,
+                ) = self._run_lasso_stage(
                     X_ctrl=X_lasso_resid,
                     y_vec=y_resid,
                     feature_names=lasso_cols,
                 )
             else:
-                lasso_1 = None
-                lasso_2 = None
                 selected_cols_d_on_X = []
                 selected_cols_y_on_X = []
-
-            self.first_stage_lasso = lasso_1
-            self.second_stage_lasso = lasso_2
 
             # Preserve candidate-control order, then append always-included
             # controls that were not listed as candidates.
@@ -288,12 +366,6 @@ class PDSLasso:
             X_final_pieces.append(fe_matrix)
             fe_dummy_names = list(fe_matrix.columns)
         X_final_df = pd.concat(X_final_pieces, axis=1)
-        validate_treatment_identification(
-            d_vec,
-            self.d,
-            X_final_df.drop(columns=self.d),
-            "final regression",
-        )
 
         fin_reg_fit = fit_final_ols(
             y_vec,
@@ -305,6 +377,14 @@ class PDSLasso:
             cluster_groups=cluster_groups,
         )
 
+        self.first_stage_lasso = lasso_1
+        self.second_stage_lasso = lasso_2
+        self.first_stage_loadings = loadings_1
+        self.second_stage_loadings = loadings_2
+        self.first_stage_converged = converged_1
+        self.second_stage_converged = converged_2
+        self.first_stage_n_iter = n_iter_1
+        self.second_stage_n_iter = n_iter_2
         self.final_regression = fin_reg_fit
         self.selected_controls = selected_conts
         return fin_reg_fit

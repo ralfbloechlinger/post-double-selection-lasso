@@ -8,7 +8,13 @@ from pdslasso import PDSData, PDSLasso, __version__, simulate_pds_data
 from pdslasso.estimator import PDSData as EstimatorPDSData
 from pdslasso.estimator import PDSLasso as EstimatorPDSLasso
 from pdslasso.inference import build_summary_with_fe_notes, fit_final_ols
-from pdslasso.lasso import penalty_level, post_lasso_residuals, run_feasible_lasso
+from pdslasso.lasso import (
+    FeasibleLassoResult,
+    fit_feasible_lasso,
+    penalty_level,
+    post_lasso_residuals,
+    run_feasible_lasso,
+)
 from pdslasso.partial_out import (
     build_fixed_effects,
     build_fixed_effects_with_labels,
@@ -17,6 +23,7 @@ from pdslasso.partial_out import (
 )
 from pdslasso.validation import (
     build_column_index,
+    select_full_rank_basis,
     validate_column_roles,
     validate_controls,
     validate_outcome,
@@ -82,8 +89,15 @@ def test_internal_modules_are_independently_usable() -> None:
     assert lam > 0
 
     _, sel_d = run_feasible_lasso(X_resid, d_resid, ["x0", "x1"])
-    _, sel_y = run_feasible_lasso(X_resid, y_resid, ["x0", "x1"])
-    assert "x0" in set(sel_d + sel_y)
+    stage_y = fit_feasible_lasso(X_resid, y_resid, ["x0", "x1"])
+    assert isinstance(stage_y, FeasibleLassoResult)
+    assert stage_y.converged is True
+    assert stage_y.loadings.shape == (2,)
+    assert "x0" in set(sel_d + stage_y.selected)
+
+    basis, kept = select_full_rank_basis(np.asarray(X_resid))
+    assert basis.shape == (n, 2)
+    assert kept == [0, 1]
 
     resid = post_lasso_residuals(
         np.asarray(X_resid), np.asarray(y_resid), np.array([0])
