@@ -6,6 +6,7 @@ import pytest
 import statsmodels.api as sm
 
 from pdslasso import PDSLasso
+from pdslasso.inference import fit_final_ols
 
 
 def _make_cluster_data(
@@ -130,28 +131,30 @@ def test_cluster_groups_follow_shuffled_nondefault_index() -> None:
     np.testing.assert_allclose(result.cov_params(), expected.cov_params())
 
 
-def test_clustered_se_matches_full_rank_design_with_redundant_control() -> None:
-    """Adding a collinear control must not change clustered treatment inference."""
+def test_clustered_se_matches_full_rank_design_with_redundant_selected_control() -> (
+    None
+):
+    """Adding a collinear selected control must not change clustered treatment inference."""
     df = _make_cluster_data(n_clusters=15, observations_per_cluster=10, seed=101)
     df["x_dup"] = 2.5 * df["x"]
 
-    full_rank = PDSLasso(
-        data=df,
-        y="y",
-        d="d",
-        control_cols=None,
-        control_always_include=["x"],
-        cluster_cov="cluster",
-    ).fit()
+    full_rank = fit_final_ols(
+        df["y"],
+        df[["d", "x"]],
+        treatment_name="d",
+        fe_dummy_names=[],
+        fe_labels=[],
+        cluster_groups=df["cluster"],
+    )
     with pytest.warns(UserWarning, match="x_dup"):
-        with_redundant = PDSLasso(
-            data=df,
-            y="y",
-            d="d",
-            control_cols=None,
-            control_always_include=["x", "x_dup"],
-            cluster_cov="cluster",
-        ).fit()
+        with_redundant = fit_final_ols(
+            df["y"],
+            df[["d", "x", "x_dup"]],
+            treatment_name="d",
+            fe_dummy_names=[],
+            fe_labels=[],
+            cluster_groups=df["cluster"],
+        )
 
     assert full_rank.df_resid == with_redundant.df_resid
     np.testing.assert_allclose(with_redundant.params["d"], full_rank.params["d"])

@@ -33,6 +33,7 @@ from pdslasso.partial_out import (
 from pdslasso.validation import (
     build_column_index,
     normalize_optional_columns,
+    validate_always_include_controls,
     validate_cluster_groups,
     validate_column_roles,
     validate_controls,
@@ -228,6 +229,11 @@ class PDSLasso:
             column_index=column_index,
             reserved_names=reserved_names,
         )
+        if control_always_include:
+            validate_always_include_controls(
+                controls_df[control_always_include],
+                fe_matrix,
+            )
         partial_out_matrix = build_partial_out_matrix(
             self.data,
             self.control_cols,
@@ -303,6 +309,7 @@ class PDSLasso:
             treatment_name=self.d,
             fe_dummy_names=fe_dummy_names,
             fe_labels=fe_labels,
+            always_include_cols=control_always_include,
             cov_type=self.cov_type,
             cluster_groups=cluster_groups,
         )

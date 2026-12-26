@@ -9,6 +9,7 @@ import pytest
 import statsmodels.api as sm
 
 from pdslasso import PDSLasso
+from pdslasso.inference import fit_final_ols
 
 
 def assert_raises(exc_type, func, *args, match=None, **kwargs):
@@ -1478,8 +1479,67 @@ def test_saturated_final_design_raises_for_all_cov_types(cov_type):
     )
 
 
-def test_redundant_control_matches_full_rank_hc1_without_singular_warning(recwarn):
-    """Redundant controls warn with UserWarning (not SingularMatrixWarning) and match full rank."""
+def test_collinear_always_include_controls_raise_value_error():
+    """Collinear, constant, or FE-absorbed always-include controls must raise."""
+    rng = np.random.default_rng(314)
+    n = 120
+    groups = np.tile(np.arange(4), n // 4)
+    x0 = rng.normal(size=n)
+    x1 = 3.0 * x0
+    x_const = np.full(n, 7.0)
+    x_group = groups.astype(float)
+    d = 0.6 * x0 + rng.normal(scale=0.5, size=n)
+    y = 2.0 * d + 0.8 * x0 + rng.normal(scale=0.5, size=n)
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "d": d,
+            "x0": x0,
+            "x1": x1,
+            "x_const": x_const,
+            "x_group": x_group,
+            "fe": pd.Categorical(groups),
+        }
+    )
+
+    assert_raises(
+        ValueError,
+        PDSLasso(
+            data=df,
+            y="y",
+            d="d",
+            control_cols=None,
+            control_always_include=["x0", "x1"],
+        ).fit,
+        match=r"Always-include control\(s\) \['x1'\] are collinear",
+    )
+    assert_raises(
+        ValueError,
+        PDSLasso(
+            data=df,
+            y="y",
+            d="d",
+            control_cols=None,
+            control_always_include=["x0", "x_const"],
+        ).fit,
+        match=r"Always-include control\(s\) \['x_const'\] are collinear",
+    )
+    assert_raises(
+        ValueError,
+        PDSLasso(
+            data=df,
+            y="y",
+            d="d",
+            control_cols=None,
+            control_always_include=["x_group"],
+            fixed_effect_col="fe",
+        ).fit,
+        match=r"Always-include control\(s\) \['x_group'\] are collinear",
+    )
+
+
+def test_redundant_selected_control_matches_full_rank_hc1_with_user_warning(recwarn):
+    """Redundant Lasso-selected controls warn with UserWarning (not SingularMatrixWarning) and match full rank."""
     rng = np.random.default_rng(314)
     n = 120
     x0 = rng.normal(size=n)
@@ -1489,20 +1549,20 @@ def test_redundant_control_matches_full_rank_hc1_without_singular_warning(recwar
     y = 2.0 * d + 0.8 * x0 + rng.normal(scale=0.5, size=n)
     df = pd.DataFrame({"y": y, "d": d, "x0": x0, "x1": x1, "x_const": x_const})
 
-    ref = PDSLasso(
-        data=df,
-        y="y",
-        d="d",
-        control_cols=None,
-        control_always_include=["x0"],
-    ).fit()
-    redundant = PDSLasso(
-        data=df,
-        y="y",
-        d="d",
-        control_cols=None,
-        control_always_include=["x0", "x1", "x_const"],
-    ).fit()
+    ref = fit_final_ols(
+        df["y"],
+        df[["d", "x0"]],
+        treatment_name="d",
+        fe_dummy_names=[],
+        fe_labels=[],
+    )
+    redundant = fit_final_ols(
+        df["y"],
+        df[["d", "x0", "x1", "x_const"]],
+        treatment_name="d",
+        fe_dummy_names=[],
+        fe_labels=[],
+    )
 
     assert redundant.df_resid == ref.df_resid
     np.testing.assert_allclose(redundant.params["d"], ref.params["d"])
@@ -1690,6 +1750,19 @@ def test_pruning_cannot_mask_unidentified_treatment_in_near_collinear_controls(
     y = 2.0 * d + x1 + rng.normal(size=n_obs)
     df = pd.DataFrame({"y": y, "d": d, "x1": x1, "x2": x2})
 
+    # As selected controls in final OLS, pruning must not mask unidentified d.
+    assert_raises(
+        ValueError,
+        fit_final_ols,
+        df["y"],
+        df[["d", "x1", "x2"]],
+        treatment_name="d",
+        fe_dummy_names=[],
+        fe_labels=[],
+        match="Treatment column 'd' is not .*identified",
+    )
+
+    # As forced always-include controls, fit() also rejects the design.
     model = PDSLasso(
         data=df,
         y="y",
@@ -1700,7 +1773,7 @@ def test_pruning_cannot_mask_unidentified_treatment_in_near_collinear_controls(
     assert_raises(
         ValueError,
         model.fit,
-        match="Treatment column 'd' is not .*identified",
+        match=r"(Treatment column 'd' is not .*identified|Always-include control\(s\) .* are collinear)",
     )
 
 
@@ -1715,17 +1788,26 @@ def test_ambiguous_near_collinear_nuisance_affecting_treatment_is_rejected():
     y = 2.0 * d + x1 + rng.normal(size=n)
     df = pd.DataFrame({"y": y, "d": d, "x1": x1, "x2": x2})
 
-    model = PDSLasso(
-        data=df,
-        y="y",
-        d="d",
-        control_cols=None,
-        control_always_include=["x1", "x2"],
+    assert_raises(
+        ValueError,
+        fit_final_ols,
+        df["y"],
+        df[["d", "x1", "x2"]],
+        treatment_name="d",
+        fe_dummy_names=[],
+        fe_labels=[],
+        match="not reliably identified",
     )
     assert_raises(
         ValueError,
-        model.fit,
-        match="not reliably identified",
+        PDSLasso(
+            data=df,
+            y="y",
+            d="d",
+            control_cols=None,
+            control_always_include=["x1", "x2"],
+        ).fit,
+        match="collinear",
     )
 
 

@@ -188,6 +188,7 @@ def fit_final_ols(
     treatment_name: str,
     fe_dummy_names: list[str],
     fe_labels: list[tuple[str, int]],
+    always_include_cols: list[str] | None = None,
     cov_type: str | None = "HC1",
     cluster_groups: pd.Series | None = None,
 ) -> RegressionResultsWrapper:
@@ -200,19 +201,50 @@ def fit_final_ols(
     n_obs = len(y_vec)
     treatment_series = X_final_df[treatment_name]
     nuisance_df = X_final_df.drop(columns=[treatment_name])
+    always_include_list = (
+        [] if always_include_cols is None else list(always_include_cols)
+    )
+    always_include_set = set(always_include_list)
+
+    # Prioritize always-include controls ahead of other selected controls when
+    # pruning so a collinear Lasso-selected control cannot displace a forced one.
+    fe_dummy_set = set(fe_dummy_names)
+    ordered_nuisance_cols = (
+        [col for col in nuisance_df.columns if str(col) in always_include_set]
+        + [
+            col
+            for col in nuisance_df.columns
+            if str(col) not in always_include_set and str(col) not in fe_dummy_set
+        ]
+        + [col for col in nuisance_df.columns if str(col) in fe_dummy_set]
+    )
+    nuisance_for_rank = nuisance_df[ordered_nuisance_cols]
 
     const_name = _choose_intercept_name(X_final_df.columns)
     nuisance_basis, kept_nuisance_indices = (
         resolve_full_rank_nuisance_and_validate_treatment(
             treatment_series,
             treatment_name,
-            nuisance_df,
+            nuisance_for_rank,
             "final regression",
         )
     )
 
+    kept_ordered_set = {
+        str(nuisance_for_rank.columns[idx - 1])
+        for idx in kept_nuisance_indices
+        if idx > 0
+    }
+    dropped_always = [col for col in always_include_list if col not in kept_ordered_set]
+    if dropped_always:
+        raise ValueError(
+            f"Always-include control(s) {dropped_always} are collinear with the "
+            "intercept, fixed effects, or other always-include controls and "
+            "cannot be retained in a full-rank design."
+        )
+
     kept_nuisance_cols = [
-        nuisance_df.columns[idx - 1] for idx in kept_nuisance_indices if idx > 0
+        col for col in nuisance_df.columns if str(col) in kept_ordered_set
     ]
     full_rank = nuisance_basis.shape[1] + 1
     if n_obs - full_rank <= 0:
@@ -228,7 +260,6 @@ def fit_final_ols(
     X_design = pd.concat(design_pieces, axis=1)
 
     kept_nuisance_set = {str(col) for col in kept_nuisance_cols}
-    fe_dummy_set = set(fe_dummy_names)
     kept_fe_dummies, absorbed_fe_labels = _compute_absorbed_fe_labels(
         fe_dummy_names,
         fe_labels,

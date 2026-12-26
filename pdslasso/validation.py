@@ -402,6 +402,72 @@ def resolve_full_rank_nuisance_and_validate_treatment(
     return basis, kept_indices
 
 
+def validate_always_include_controls(
+    always_include_df: pd.DataFrame,
+    fe_matrix: pd.DataFrame | None,
+    *,
+    tol: float | None = None,
+) -> None:
+    """Require every always-include control to add rank over intercept and FE."""
+    if always_include_df.shape[1] == 0:
+        return
+
+    n_obs = always_include_df.shape[0]
+    const_col = np.ones((n_obs, 1), dtype=float)
+    base_mat = (
+        const_col
+        if fe_matrix is None or fe_matrix.shape[1] == 0
+        else np.column_stack([const_col, fe_matrix.to_numpy(dtype=float)])
+    )
+    always_values = always_include_df.to_numpy(dtype=float)
+    combined = np.column_stack([base_mat, always_values])
+
+    total_cols = combined.shape[1]
+    svd_tol = _svd_rank_tolerance(n_obs, total_cols)
+    prune_tol = default_rank_tolerance(n_obs, total_cols) if tol is None else float(tol)
+    if tol is not None:
+        svd_tol = min(svd_tol, prune_tol)
+
+    _, kept_indices = select_full_rank_basis(combined, tol=prune_tol)
+    base_width = base_mat.shape[1]
+    kept_set = set(kept_indices)
+    dropped_always = [
+        str(col)
+        for offset, col in enumerate(always_include_df.columns)
+        if (base_width + offset) not in kept_set
+    ]
+    if dropped_always:
+        raise ValueError(
+            f"Always-include control(s) {dropped_always} are collinear with the "
+            "intercept, fixed effects, or other always-include controls and "
+            "cannot be retained in a full-rank design."
+        )
+
+    # Also verify full-design SVD rank agrees that all always-include columns add rank.
+    base_norm_cols = [
+        u
+        for idx in range(base_mat.shape[1])
+        if (u := _normalize_column(base_mat[:, idx])[0]) is not None
+    ]
+    always_norm_cols = [
+        u
+        for idx in range(always_values.shape[1])
+        if (u := _normalize_column(always_values[:, idx])[0]) is not None
+    ]
+    sv_base = np.linalg.svd(np.column_stack(base_norm_cols), compute_uv=False)
+    sv_full = np.linalg.svd(
+        np.column_stack(base_norm_cols + always_norm_cols), compute_uv=False
+    )
+    rank_base = int(np.sum(sv_base > sv_base[0] * svd_tol))
+    rank_full = int(np.sum(sv_full > sv_full[0] * svd_tol))
+    if rank_full < rank_base + always_include_df.shape[1]:
+        raise ValueError(
+            f"Always-include controls {list(always_include_df.columns)} are "
+            "collinear with the intercept, fixed effects, or one another and "
+            "cannot all be retained in a full-rank design."
+        )
+
+
 def validate_treatment_identification(
     treatment: pd.Series,
     d_name: str,
