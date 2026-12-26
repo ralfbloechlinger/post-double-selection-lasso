@@ -92,6 +92,25 @@ def test_partial_out_zeroes_absorbed_columns_across_scales() -> None:
     assert np.array_equal(resid.to_numpy(), np.zeros_like(resid.to_numpy()))
 
 
+def test_partial_out_preserves_variation_under_large_constant_offset() -> None:
+    rng = np.random.default_rng(7)
+    n = 512
+    fe = pd.Categorical(np.tile(["a", "b", "c", "d"], n // 4))
+    df = pd.DataFrame({"fe": fe})
+    fe_matrix = build_fixed_effects(df, ["fe"])
+
+    y_base = pd.Series(rng.normal(scale=1.5, size=n), name="y")
+    y_offset = y_base + 1e12
+
+    resid_no_fe_base = partial_out(y_base, None)
+    resid_no_fe_off = partial_out(y_offset, None)
+    np.testing.assert_allclose(resid_no_fe_off, resid_no_fe_base, atol=1e-3, rtol=1e-3)
+
+    resid_fe_base = partial_out(y_base, fe_matrix)
+    resid_fe_off = partial_out(y_offset, fe_matrix)
+    np.testing.assert_allclose(resid_fe_off, resid_fe_base, atol=1e-3, rtol=1e-3)
+
+
 def test_partial_out_is_scale_invariant_to_nuisance_controls() -> None:
     rng = np.random.default_rng(123)
     n = 80

@@ -128,38 +128,47 @@ def partial_out(
         if y_mat.ndim == 1:
             y_mat = y_mat.reshape(-1, 1)
 
-    n_obs = y_mat.shape[0]
-    const_col = np.ones((n_obs, 1), dtype=float)
-    if fe_matrix is None or fe_matrix.shape[1] == 0:
-        design = const_col
-    else:
-        design = np.column_stack([const_col, fe_matrix.to_numpy(dtype=float)])
-
-    tol = default_rank_tolerance(n_obs, design.shape[1] + 1)
-    basis, _ = select_full_rank_basis(design, tol=tol)
-    if basis.shape[1] == 0 or y_mat.shape[1] == 0:
+    n_obs, n_targets = y_mat.shape
+    if n_obs == 0 or n_targets == 0:
         resid = y_mat.copy()
     else:
-        # Two-pass orthogonal projection keeps residuals scale-invariant and clean.
-        resid = y_mat - basis @ (basis.T @ y_mat)
-        resid = resid - basis @ (basis.T @ resid)
+        # Remove the intercept first so large constant offsets do not distort
+        # projection accuracy or make genuine centered variation look like noise.
+        centered = y_mat - np.mean(y_mat, axis=0, keepdims=True)
+        for col_idx in range(n_targets):
+            col = y_mat[:, col_idx]
+            if np.all(col == col[0]):
+                centered[:, col_idx] = 0.0
 
-        # Zero out columns fully absorbed by the nuisance basis so floating-point
-        # rounding noise is not mistaken for real variation downstream.
-        for col_idx in range(y_mat.shape[1]):
-            col_max = float(np.max(np.abs(y_mat[:, col_idx]))) if n_obs > 0 else 0.0
-            if col_max == 0.0:
-                resid[:, col_idx] = 0.0
-                continue
-            raw_norm = col_max * float(np.linalg.norm(y_mat[:, col_idx] / col_max))
-            resid_max = float(np.max(np.abs(resid[:, col_idx])))
-            if resid_max == 0.0:
-                continue
-            resid_norm = resid_max * float(
-                np.linalg.norm(resid[:, col_idx] / resid_max)
-            )
-            if resid_norm <= tol * raw_norm:
-                resid[:, col_idx] = 0.0
+        if fe_matrix is None or fe_matrix.shape[1] == 0:
+            resid = centered
+        else:
+            const_col = np.ones((n_obs, 1), dtype=float)
+            design = np.column_stack([const_col, fe_matrix.to_numpy(dtype=float)])
+            tol = default_rank_tolerance(n_obs, design.shape[1] + 1)
+            basis, _ = select_full_rank_basis(design, tol=tol)
+
+            # Two-pass orthogonal projection on centered inputs keeps residuals
+            # scale-invariant and avoids offset cancellation.
+            resid = centered - basis @ (basis.T @ centered)
+            resid = resid - basis @ (basis.T @ resid)
+
+            # Zero out columns fully absorbed by the nuisance terms beyond the
+            # intercept, measured relative to post-intercept centered variation.
+            for col_idx in range(n_targets):
+                c_col = centered[:, col_idx]
+                c_max = float(np.max(np.abs(c_col)))
+                if c_max == 0.0:
+                    resid[:, col_idx] = 0.0
+                    continue
+                centered_norm = c_max * float(np.linalg.norm(c_col / c_max))
+                r_col = resid[:, col_idx]
+                r_max = float(np.max(np.abs(r_col)))
+                if r_max == 0.0:
+                    continue
+                resid_norm = r_max * float(np.linalg.norm(r_col / r_max))
+                if resid_norm <= tol * centered_norm:
+                    resid[:, col_idx] = 0.0
 
     if isinstance(values, pd.Series):
         return pd.Series(resid.ravel(), index=values.index, name=values.name)

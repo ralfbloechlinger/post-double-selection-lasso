@@ -10,11 +10,7 @@ import statsmodels.api as sm
 from statsmodels.iolib.summary import Summary
 from statsmodels.regression.linear_model import OLSResults, RegressionResultsWrapper
 
-from pdslasso.validation import (
-    default_rank_tolerance,
-    is_column_independent,
-    select_full_rank_basis,
-)
+from pdslasso.validation import resolve_full_rank_nuisance_and_validate_treatment
 
 
 def _choose_intercept_name(existing_columns: Iterable[object]) -> str:
@@ -206,28 +202,14 @@ def fit_final_ols(
     nuisance_df = X_final_df.drop(columns=[treatment_name])
 
     const_name = _choose_intercept_name(X_final_df.columns)
-    const_col = np.ones((n_obs, 1), dtype=float)
-    if nuisance_df.shape[1] == 0:
-        nuisance_values = const_col
-    else:
-        nuisance_values = np.column_stack(
-            [const_col, nuisance_df.to_numpy(dtype=float)]
+    nuisance_basis, kept_nuisance_indices = (
+        resolve_full_rank_nuisance_and_validate_treatment(
+            treatment_series,
+            treatment_name,
+            nuisance_df,
+            "final regression",
         )
-
-    total_cols = nuisance_values.shape[1] + 1
-    rank_tol = default_rank_tolerance(n_obs, total_cols)
-    nuisance_basis, kept_nuisance_indices = select_full_rank_basis(
-        nuisance_values,
-        tol=rank_tol,
     )
-    if not is_column_independent(
-        treatment_series.to_numpy(dtype=float),
-        nuisance_basis,
-        tol=rank_tol,
-    ):
-        raise ValueError(
-            f"Treatment column {treatment_name!r} is not identified in the final regression."
-        )
 
     kept_nuisance_cols = [
         nuisance_df.columns[idx - 1] for idx in kept_nuisance_indices if idx > 0

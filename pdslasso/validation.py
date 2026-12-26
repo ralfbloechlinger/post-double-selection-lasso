@@ -1,5 +1,7 @@
 """Input validation, column lookup, and sample normalization helpers."""
 
+import math
+
 import numpy as np
 import pandas as pd
 
@@ -242,8 +244,18 @@ def validate_fixed_effect_column(
 
 
 def default_rank_tolerance(n_obs: int, n_cols: int) -> float:
-    """Return a consistent relative tolerance for scale-aware rank checks."""
-    return max(1e-12, float(max(n_obs, n_cols, 1)) * float(np.finfo(float).eps) * 100.0)
+    """Return a LAPACK-scaled relative tolerance for full-rank basis pruning."""
+    return float(max(n_obs, n_cols, 1)) * float(np.finfo(float).eps) * 10.0
+
+
+def _svd_rank_tolerance(n_obs: int, n_cols: int) -> float:
+    """Return the standard LAPACK relative SVD tolerance for rank checks."""
+    return float(max(n_obs, n_cols, 1)) * float(np.finfo(float).eps)
+
+
+def _tight_svd_tolerance(n_obs: int, n_cols: int) -> float:
+    """Return a tight sqrt(n)-scaled relative SVD tolerance for ambiguity checks."""
+    return math.sqrt(float(max(n_obs, n_cols, 1))) * float(np.finfo(float).eps) * 4.0
 
 
 def _normalize_column(col: np.ndarray) -> tuple[np.ndarray | None, float]:
@@ -256,6 +268,15 @@ def _normalize_column(col: np.ndarray) -> tuple[np.ndarray | None, float]:
     if scaled_norm == 0.0:
         return None, 0.0
     return scaled / scaled_norm, max_abs * scaled_norm
+
+
+def _residual_norm(unit_col: np.ndarray, basis: np.ndarray) -> float:
+    """Return the l2 norm of ``unit_col`` orthogonal to orthonormal ``basis``."""
+    residual = unit_col
+    if basis.size > 0:
+        residual = residual - basis @ (basis.T @ residual)
+        residual = residual - basis @ (basis.T @ residual)
+    return float(np.linalg.norm(residual))
 
 
 def select_full_rank_basis(
@@ -312,13 +333,93 @@ def is_column_independent(
     unit_col, _ = _normalize_column(np.asarray(column, dtype=float).ravel())
     if unit_col is None:
         return False
+    return _residual_norm(unit_col, basis) > tol
 
-    residual = unit_col
-    if basis.size > 0:
-        residual = residual - basis @ (basis.T @ residual)
-        residual = residual - basis @ (basis.T @ residual)
 
-    return float(np.linalg.norm(residual)) > tol
+def resolve_full_rank_nuisance_and_validate_treatment(
+    treatment: pd.Series,
+    d_name: str,
+    nuisance: pd.DataFrame | None,
+    context: str,
+    *,
+    tol: float | None = None,
+) -> tuple[np.ndarray, list[int]]:
+    """Validate treatment identification on full and pruned nuisance designs.
+
+    Checks identification in three stages on overflow-safe, unit-norm columns:
+    1. Full unpruned SVD rank check at LAPACK tolerance so a near-dependent
+       nuisance column cannot be pruned away before checking identification.
+    2. Full-rank basis selection via ``select_full_rank_basis`` and residual
+       check against the pruned basis.
+    3. Ambiguity guard whenever any nonzero nuisance column is pruned: if
+       dropping near-dependent nuisance directions materially changes the
+       treatment residual norm relative to the full SVD subspace, reject the
+       design rather than returning an unstable estimate.
+    """
+    treatment_values = treatment.to_numpy(dtype=float)
+    n_obs = treatment_values.shape[0]
+    const_col = np.ones((n_obs, 1), dtype=float)
+    if nuisance is None or nuisance.shape[1] == 0:
+        nuisance_values = const_col
+    else:
+        nuisance_values = np.column_stack([const_col, nuisance.to_numpy(dtype=float)])
+
+    total_cols = nuisance_values.shape[1] + 1
+    svd_tol = _svd_rank_tolerance(n_obs, total_cols)
+    tight_tol = min(svd_tol, _tight_svd_tolerance(n_obs, total_cols))
+    prune_tol = default_rank_tolerance(n_obs, total_cols) if tol is None else float(tol)
+    if tol is not None:
+        svd_tol = min(svd_tol, prune_tol)
+        tight_tol = min(tight_tol, prune_tol)
+
+    d_norm, _ = _normalize_column(treatment_values)
+    if d_norm is None:
+        raise ValueError(
+            f"Treatment column {d_name!r} is not identified in the {context}."
+        )
+
+    nonzero_nuisance_cols: list[np.ndarray] = []
+    for col_idx in range(nuisance_values.shape[1]):
+        unit_col, _ = _normalize_column(nuisance_values[:, col_idx])
+        if unit_col is not None:
+            nonzero_nuisance_cols.append(unit_col)
+
+    Z_norm = np.column_stack(nonzero_nuisance_cols)
+
+    # 1) Check identification against the full unpruned nuisance design first
+    #    at both LAPACK and tight sqrt(n)-scaled SVD tolerances.
+    U_z, sv_z, _ = np.linalg.svd(Z_norm, full_matrices=False)
+    sv_zd = np.linalg.svd(np.column_stack([Z_norm, d_norm]), compute_uv=False)
+    rank_z = int(np.sum(sv_z > sv_z[0] * svd_tol))
+    rank_zd = int(np.sum(sv_zd > sv_zd[0] * svd_tol))
+    rank_z_tight = int(np.sum(sv_z > sv_z[0] * tight_tol))
+    rank_zd_tight = int(np.sum(sv_zd > sv_zd[0] * tight_tol))
+    if rank_zd <= rank_z or rank_zd_tight <= rank_z_tight:
+        raise ValueError(
+            f"Treatment column {d_name!r} is not identified in the {context}."
+        )
+
+    # 2) Build pruned full-rank basis and verify treatment independence against it.
+    basis, kept_indices = select_full_rank_basis(nuisance_values, tol=prune_tol)
+    r_pruned = _residual_norm(d_norm, basis)
+    if r_pruned <= prune_tol:
+        raise ValueError(
+            f"Treatment column {d_name!r} is not identified in the {context}."
+        )
+
+    # 3) Reject ambiguous pruning where dropping a near-dependent nuisance
+    #    direction materially alters the treatment projection.
+    if len(kept_indices) < Z_norm.shape[1] and rank_z_tight > basis.shape[1]:
+        r_full = _residual_norm(d_norm, U_z[:, :rank_z_tight])
+        rel_drop = (r_pruned - r_full) / max(r_pruned, float(np.finfo(float).eps))
+        if rel_drop > 1e-6:
+            raise ValueError(
+                f"Treatment column {d_name!r} is not reliably identified in the "
+                f"{context}: pruning near-collinear nuisance columns changes "
+                "treatment identification."
+            )
+
+    return basis, kept_indices
 
 
 def validate_treatment_identification(
@@ -330,18 +431,10 @@ def validate_treatment_identification(
     tol: float | None = None,
 ) -> None:
     """Require treatment to increase scale-aware numerical rank over nuisance terms."""
-    treatment_values = treatment.to_numpy(dtype=float)
-    n_obs = treatment_values.shape[0]
-    const_col = np.ones((n_obs, 1), dtype=float)
-    if nuisance is None or nuisance.shape[1] == 0:
-        nuisance_values = const_col
-    else:
-        nuisance_values = np.column_stack([const_col, nuisance.to_numpy(dtype=float)])
-
-    total_cols = nuisance_values.shape[1] + 1
-    rank_tol = default_rank_tolerance(n_obs, total_cols) if tol is None else float(tol)
-    basis, _ = select_full_rank_basis(nuisance_values, tol=rank_tol)
-    if not is_column_independent(treatment_values, basis, tol=rank_tol):
-        raise ValueError(
-            f"Treatment column {d_name!r} is not identified in the {context}."
-        )
+    resolve_full_rank_nuisance_and_validate_treatment(
+        treatment,
+        d_name,
+        nuisance,
+        context,
+        tol=tol,
+    )

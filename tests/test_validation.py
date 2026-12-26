@@ -1674,6 +1674,91 @@ def test_non_edge_full_rank_pds_matches_direct_statsmodels_ols(
     )
 
 
+@pytest.mark.parametrize(
+    ("n_obs", "exponent"),
+    [(128, 40), (1024, 40), (128, 44)],
+)
+def test_pruning_cannot_mask_unidentified_treatment_in_near_collinear_controls(
+    n_obs,
+    exponent,
+):
+    """Treatment in span(x1, x1 + 2^-k * d) must be rejected rather than unmasked by pruning."""
+    rng = np.random.default_rng(7)
+    x1 = rng.normal(size=n_obs)
+    d = rng.normal(size=n_obs)
+    x2 = x1 + (2.0**-exponent) * d
+    y = 2.0 * d + x1 + rng.normal(size=n_obs)
+    df = pd.DataFrame({"y": y, "d": d, "x1": x1, "x2": x2})
+
+    model = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x1", "x2"],
+    )
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Treatment column 'd' is not .*identified",
+    )
+
+
+def test_ambiguous_near_collinear_nuisance_affecting_treatment_is_rejected():
+    """Dropping a near-dependent nuisance direction correlated with treatment raises."""
+    rng = np.random.default_rng(7)
+    n = 128
+    x1 = rng.normal(size=n)
+    d = rng.normal(size=n)
+    z = rng.normal(size=n)
+    x2 = x1 + (2.0**-44) * (0.5 * d + 0.5 * z)
+    y = 2.0 * d + x1 + rng.normal(size=n)
+    df = pd.DataFrame({"y": y, "d": d, "x1": x1, "x2": x2})
+
+    model = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x1", "x2"],
+    )
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="not reliably identified",
+    )
+
+
+@pytest.mark.parametrize("with_fe", [False, True])
+def test_large_outcome_offset_preserves_selected_controls_and_estimate(with_fe):
+    """Adding a 1e12 offset to y must not erase centered variation before Lasso."""
+    rng = np.random.default_rng(7)
+    n = 512
+    x0 = rng.normal(size=n)
+    x1 = rng.normal(size=n)
+    fe = pd.Categorical(np.tile(["a", "b", "c", "d"], n // 4))
+    d = rng.normal(size=n)
+    y = 2.0 * d + 1.0 * x1 + rng.normal(scale=0.5, size=n)
+
+    df_base = pd.DataFrame({"y": y, "d": d, "x0": x0, "x1": x1, "fe": fe})
+    df_offset = df_base.assign(y=y + 1e12)
+    kwargs = {"fixed_effect_col": "fe"} if with_fe else {}
+
+    m_base = PDSLasso(data=df_base, y="y", d="d", control_cols=["x0", "x1"], **kwargs)
+    res_base = m_base.fit()
+
+    m_offset = PDSLasso(
+        data=df_offset, y="y", d="d", control_cols=["x0", "x1"], **kwargs
+    )
+    res_offset = m_offset.fit()
+
+    assert m_base.selected_controls == ["x1"]
+    assert m_offset.selected_controls == m_base.selected_controls
+    np.testing.assert_allclose(
+        res_offset.params["d"], res_base.params["d"], atol=1e-3, rtol=1e-3
+    )
+
+
 def test_collision_safe_intercept_and_fe_dummy_names():
     """Columns named 'const' or colliding with FE dummy labels work without conflict."""
     rng = np.random.default_rng(555)
