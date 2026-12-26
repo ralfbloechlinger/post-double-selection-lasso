@@ -534,6 +534,35 @@ def test_no_selection_fit_clears_stage_diagnostics() -> None:
     assert model.second_stage_n_iter is None
 
 
+@pytest.mark.parametrize("with_fe", [False, True])
+def test_large_outcome_offset_does_not_zero_out_outcome_stage(with_fe: bool) -> None:
+    """Adding a 1e12 offset to y preserves post-intercept variation in stage 2."""
+    rng = np.random.default_rng(7)
+    n = 512
+    x0 = rng.normal(size=n)
+    x1 = rng.normal(size=n)
+    fe = pd.Categorical(np.tile(["a", "b", "c", "d"], n // 4))
+    d = rng.normal(size=n)
+    y = 2.0 * d + 1.0 * x1 + rng.normal(scale=0.5, size=n)
+
+    df_base = pd.DataFrame({"y": y, "d": d, "x0": x0, "x1": x1, "fe": fe})
+    df_offset = df_base.assign(y=y + 1e12)
+    kwargs = {"fixed_effect_col": "fe"} if with_fe else {}
+
+    m_base = PDSLasso(data=df_base, y="y", d="d", control_cols=["x0", "x1"], **kwargs)
+    res_base = m_base.fit()
+    m_offset = PDSLasso(
+        data=df_offset, y="y", d="d", control_cols=["x0", "x1"], **kwargs
+    )
+    res_offset = m_offset.fit()
+
+    assert m_base.selected_controls == ["x1"]
+    assert m_offset.selected_controls == m_base.selected_controls
+    np.testing.assert_allclose(
+        res_offset.params["d"], res_base.params["d"], atol=1e-3, rtol=1e-3
+    )
+
+
 def main() -> None:
     tests = [
         test_no_controls_simple_ols,

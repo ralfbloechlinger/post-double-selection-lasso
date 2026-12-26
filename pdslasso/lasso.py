@@ -31,8 +31,8 @@ def _is_finite_real_number(value: object) -> bool:
 
 
 def _relative_zero_tolerance(n_obs: int, n_cols: int) -> float:
-    """Return a scale-aware relative tolerance for absorbed/zero-residual checks."""
-    return max(1e-12, float(max(n_obs, n_cols, 1)) * float(np.finfo(float).eps) * 100.0)
+    """Return a LAPACK-scaled relative tolerance for absorbed/zero-residual checks."""
+    return float(max(n_obs, n_cols, 1)) * float(np.finfo(float).eps) * 10.0
 
 
 def validate_lasso_hyperparams(
@@ -104,6 +104,25 @@ def safe_rms(vec: np.ndarray) -> float:
     return max_abs * math.sqrt(float(np.mean(scaled * scaled)))
 
 
+def _is_absorbed_residual(
+    resid_col: np.ndarray,
+    raw_col: np.ndarray,
+    *,
+    tol: float,
+    has_non_intercept_nuisance: bool,
+) -> bool:
+    """Return True if ``raw_col`` is constant or absorbed beyond the intercept."""
+    if raw_col.size == 0 or np.all(raw_col == raw_col[0]):
+        return True
+    if not has_non_intercept_nuisance:
+        return False
+    centered_raw = raw_col - float(np.mean(raw_col))
+    centered_rms = safe_rms(centered_raw)
+    if centered_rms == 0.0:
+        return True
+    return safe_rms(resid_col) <= tol * centered_rms
+
+
 def zero_absorbed_residuals(
     residual: pd.DataFrame | pd.Series,
     raw: pd.DataFrame | pd.Series,
@@ -111,12 +130,16 @@ def zero_absorbed_residuals(
     n_nuisance: int = 1,
 ) -> pd.DataFrame | pd.Series:
     """Zero out residualized columns absorbed by the partial-out basis."""
+    has_non_intercept = n_nuisance > 1
     if isinstance(residual, pd.Series) and isinstance(raw, pd.Series):
         n_obs = len(residual)
         tol = _relative_zero_tolerance(n_obs, n_nuisance + 1)
-        raw_rms = safe_rms(raw.to_numpy(dtype=float))
-        resid_arr = residual.to_numpy(dtype=float)
-        if raw_rms == 0.0 or safe_rms(resid_arr) <= tol * raw_rms:
+        if _is_absorbed_residual(
+            residual.to_numpy(dtype=float),
+            raw.to_numpy(dtype=float),
+            tol=tol,
+            has_non_intercept_nuisance=has_non_intercept,
+        ):
             return pd.Series(
                 np.zeros(n_obs, dtype=float),
                 index=residual.index,
@@ -130,8 +153,12 @@ def zero_absorbed_residuals(
     cleaned = residual.to_numpy(dtype=float, copy=True)
     raw_arr = raw.to_numpy(dtype=float)
     for col_idx in range(cleaned.shape[1]):
-        raw_rms = safe_rms(raw_arr[:, col_idx])
-        if raw_rms == 0.0 or safe_rms(cleaned[:, col_idx]) <= tol * raw_rms:
+        if _is_absorbed_residual(
+            cleaned[:, col_idx],
+            raw_arr[:, col_idx],
+            tol=tol,
+            has_non_intercept_nuisance=has_non_intercept,
+        ):
             cleaned[:, col_idx] = 0.0
     return pd.DataFrame(cleaned, index=residual.index, columns=residual.columns)
 
