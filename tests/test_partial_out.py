@@ -2,7 +2,11 @@
 import numpy as np
 import pandas as pd
 
-from pdslasso.partial_out import build_fixed_effects, partial_out
+from pdslasso.partial_out import (
+    build_fixed_effects,
+    build_fixed_effects_with_labels,
+    partial_out,
+)
 
 
 def _make_fe_data() -> pd.DataFrame:
@@ -72,6 +76,52 @@ def test_fixed_effects_are_numeric() -> None:
     fe_matrix = build_fixed_effects(df, ["fe"])
     assert fe_matrix is not None
     assert all(dtype.kind in ("i", "u", "f") for dtype in fe_matrix.dtypes)
+
+
+def test_partial_out_zeroes_absorbed_columns_across_scales() -> None:
+    df = _make_fe_data()
+    fe_matrix = build_fixed_effects(df, ["fe"])
+    absorbed = pd.DataFrame(
+        {
+            "const_col": np.full(len(df), 1e8),
+            "fe_col": df["fe"].astype(float) * 1e8,
+        }
+    )
+    resid = partial_out(absorbed, fe_matrix)
+    assert isinstance(resid, pd.DataFrame)
+    assert np.array_equal(resid.to_numpy(), np.zeros_like(resid.to_numpy()))
+
+
+def test_partial_out_is_scale_invariant_to_nuisance_controls() -> None:
+    rng = np.random.default_rng(123)
+    n = 80
+    z = rng.normal(size=n)
+    y = pd.Series(2.5 * z + rng.normal(size=n), name="y")
+
+    resid_unit = partial_out(y, pd.DataFrame({"z": z}))
+    resid_huge = partial_out(y, pd.DataFrame({"z": z * 1e10}))
+    resid_tiny = partial_out(y, pd.DataFrame({"z": z * 1e-10}))
+
+    np.testing.assert_allclose(resid_huge, resid_unit, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(resid_tiny, resid_unit, atol=1e-12, rtol=1e-12)
+
+
+def test_build_fixed_effects_avoids_name_collisions() -> None:
+    df = pd.DataFrame(
+        {
+            "a": ["0", "b_1", "0", "b_1"],
+            "a_b": ["0", "0", "1", "1"],
+        }
+    )
+    fe_matrix, fe_labels = build_fixed_effects_with_labels(
+        df,
+        ["a", "a_b"],
+        reserved_names={"a_b_1"},
+    )
+    assert fe_matrix is not None
+    assert fe_labels == [("a", 1), ("a_b", 1)]
+    assert fe_matrix.columns.is_unique
+    assert "a_b_1" not in fe_matrix.columns
 
 
 def main() -> None:

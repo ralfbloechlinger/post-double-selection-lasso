@@ -215,10 +215,18 @@ class PDSLasso:
         # Build partialling-out matrix to residualize y, d, X for Lasso steps
         # (always-include controls and fixed effects).
         control_always_include = list(self.control_always_include)
+        reserved_names: set[str] = {
+            self.y,
+            self.d,
+            "const",
+            *control_always_include,
+            *([] if self.control_cols is None else self.control_cols),
+        }
         fe_matrix, fe_labels = build_fixed_effects_with_labels(
             self.data,
             self.fixed_effect_col,
             column_index=column_index,
+            reserved_names=reserved_names,
         )
         partial_out_matrix = build_partial_out_matrix(
             self.data,
@@ -288,12 +296,6 @@ class PDSLasso:
             X_final_pieces.append(fe_matrix)
             fe_dummy_names = list(fe_matrix.columns)
         X_final_df = pd.concat(X_final_pieces, axis=1)
-        validate_treatment_identification(
-            d_vec,
-            self.d,
-            X_final_df.drop(columns=self.d),
-            "final regression",
-        )
 
         fin_reg_fit = fit_final_ols(
             y_vec,

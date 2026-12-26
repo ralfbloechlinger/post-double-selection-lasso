@@ -1344,6 +1344,284 @@ def test_unrelated_duplicate_columns_do_not_break_active_roles():
 
 
 # =============================================================================
+# Consistent Design, Rank Checks, and Collision-Safe Naming
+# =============================================================================
+
+
+def test_scale_aware_treatment_identification_accepts_independent_tiny_treatment():
+    """Large nuisance scale must not falsely reject an independent tiny treatment."""
+    rng = np.random.default_rng(7)
+    n = 100
+    x_big = rng.normal(scale=1e10, size=n)
+    d_tiny = rng.normal(scale=1e-4, size=n)
+    y = 2.0 * d_tiny + 1e-10 * x_big + rng.normal(scale=1e-5, size=n)
+    df = pd.DataFrame({"y": y, "d": d_tiny, "x_big": x_big})
+
+    res = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x_big"],
+    ).fit()
+
+    assert np.isfinite(res.params["d"])
+    assert np.isfinite(res.bse["d"])
+    assert abs(res.params["d"] - 2.0) < 0.1
+
+
+def test_scale_aware_treatment_identification_rejects_scaled_collinear_treatment():
+    """A treatment collinear with a huge-scale nuisance control is still rejected."""
+    rng = np.random.default_rng(8)
+    n = 100
+    x_big = rng.normal(scale=1e8, size=n)
+    d_collinear = 1.0 + 1e-12 * x_big
+    y = 2.0 * d_collinear + rng.normal(size=n)
+    df = pd.DataFrame({"y": y, "d": d_collinear, "x_big": x_big})
+
+    model = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x_big"],
+    )
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="Treatment column 'd' is not identified in the partialled-out treatment equation",
+    )
+
+
+@pytest.mark.parametrize(
+    ("label", "kwargs"),
+    [
+        ("HC0", {"cov_type": "HC0"}),
+        ("HC1", {"cov_type": "HC1"}),
+        ("HC2", {"cov_type": "HC2"}),
+        ("HC3", {"cov_type": "HC3"}),
+        ("nonrobust", {"cov_type": "nonrobust"}),
+        ("None", {"cov_type": None}),
+        ("cluster", {"cluster_cov": "cl"}),
+    ],
+)
+def test_equilibrated_ols_preserves_covariance_under_extreme_scale_ratios(
+    label, kwargs
+):
+    """Final OLS preserves coef and SE under 1e16 control-to-treatment scale ratios."""
+    rng = np.random.default_rng(99)
+    n = 120
+    cl = np.repeat(np.arange(12), 10)
+    x0 = rng.normal(size=n)
+    d0 = 0.6 * x0 + rng.normal(scale=0.5, size=n)
+    y0 = 2.0 * d0 + 0.8 * x0 + rng.normal(scale=0.5, size=n)
+
+    df_base = pd.DataFrame({"y": y0, "d": d0, "x0": x0, "cl": cl})
+    df_ext = pd.DataFrame({"y": y0 * 1e-4, "d": d0 * 1e-8, "x0": x0 * 1e8, "cl": cl})
+
+    res_base = PDSLasso(
+        data=df_base,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0"],
+        **kwargs,
+    ).fit()
+    res_ext = PDSLasso(
+        data=df_ext,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0"],
+        **kwargs,
+    ).fit()
+
+    np.testing.assert_allclose(
+        res_ext.params["d"] * 1e-4,
+        res_base.params["d"],
+        rtol=1e-10,
+        atol=1e-10,
+        err_msg=f"coef mismatch for {label}",
+    )
+    np.testing.assert_allclose(
+        res_ext.bse["d"] * 1e-4,
+        res_base.bse["d"],
+        rtol=1e-10,
+        atol=1e-10,
+        err_msg=f"SE mismatch for {label}",
+    )
+
+
+@pytest.mark.parametrize("cov_type", ["HC1", "HC0", "nonrobust", None])
+def test_saturated_final_design_raises_for_all_cov_types(cov_type):
+    """Saturated final regression (df_resid == 0) raises ValueError instead of NaN SEs."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 4.0],
+            "d": [0.0, 1.0, 0.0],
+            "x0": [0.0, 0.0, 1.0],
+        }
+    )
+    model = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0"],
+        cov_type=cov_type,
+    )
+    assert_raises(
+        ValueError,
+        model.fit,
+        match="positive residual degrees of freedom",
+    )
+
+
+def test_redundant_control_matches_full_rank_hc1_without_singular_warning(recwarn):
+    """Redundant controls are pruned to match the equivalent full-rank design cleanly."""
+    rng = np.random.default_rng(314)
+    n = 120
+    x0 = rng.normal(size=n)
+    x1 = 3.0 * x0
+    x_const = np.full(n, 7.0)
+    d = 0.6 * x0 + rng.normal(scale=0.5, size=n)
+    y = 2.0 * d + 0.8 * x0 + rng.normal(scale=0.5, size=n)
+    df = pd.DataFrame({"y": y, "d": d, "x0": x0, "x1": x1, "x_const": x_const})
+
+    ref = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0"],
+    ).fit()
+    redundant = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0", "x1", "x_const"],
+    ).fit()
+
+    assert redundant.df_resid == ref.df_resid
+    np.testing.assert_allclose(redundant.params["d"], ref.params["d"])
+    np.testing.assert_allclose(redundant.bse["d"], ref.bse["d"])
+    singular_warnings = [
+        w for w in recwarn if "SingularMatrixWarning" in w.category.__name__
+    ]
+    assert singular_warnings == []
+
+
+def test_nested_fixed_effects_match_full_rank_and_report_absorbed_counts():
+    """Nested FE designs match the fine-FE model and report actual absorbed counts."""
+    rng = np.random.default_rng(271)
+    n = 180
+    fe_fine = np.tile(np.arange(6), n // 6)
+    fe_coarse = fe_fine // 3
+    x0 = rng.normal(size=n)
+    d = 0.5 * x0 + 0.3 * fe_fine + rng.normal(scale=0.6, size=n)
+    y = 1.8 * d + 0.7 * x0 - 0.4 * fe_fine + rng.normal(scale=0.5, size=n)
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "d": d,
+            "x0": x0,
+            "fe_fine": pd.Categorical(fe_fine),
+            "fe_coarse": pd.Categorical(fe_coarse),
+        }
+    )
+
+    ref = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0"],
+        fixed_effect_col="fe_fine",
+    ).fit()
+    fine_then_coarse = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0"],
+        fixed_effect_col=["fe_fine", "fe_coarse"],
+    ).fit()
+    coarse_then_fine = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0"],
+        fixed_effect_col=["fe_coarse", "fe_fine"],
+    ).fit()
+
+    for res in (fine_then_coarse, coarse_then_fine):
+        assert res.df_resid == ref.df_resid
+        np.testing.assert_allclose(res.params["d"], ref.params["d"])
+        np.testing.assert_allclose(res.bse["d"], ref.bse["d"])
+
+    summary_fc = fine_then_coarse.summary().as_text()
+    assert "Includes FE for fe_fine (5 absorbed dummies)." in summary_fc
+    assert (
+        "Fixed effect for fe_coarse dropped (0 absorbed dummies, collinear with other regressors)."
+        in summary_fc
+    )
+
+    summary_cf = coarse_then_fine.summary().as_text()
+    assert "Includes FE for fe_coarse (1 absorbed dummies)." in summary_cf
+    assert "Includes FE for fe_fine (4 absorbed dummies)." in summary_cf
+
+
+def test_collision_safe_intercept_and_fe_dummy_names():
+    """Columns named 'const' or colliding with FE dummy labels work without conflict."""
+    rng = np.random.default_rng(555)
+    n = 90
+    fe = np.tile([0, 1, 2], n // 3)
+    fe_alt = np.tile([0, 1], n // 2)
+    treat_const = rng.normal(size=n)
+    ctrl_fe1 = rng.normal(size=n)
+    y = 2.2 * treat_const + 0.9 * ctrl_fe1 + 0.4 * fe + rng.normal(scale=0.4, size=n)
+
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "const": treat_const,
+            "fe_1": ctrl_fe1,
+            "fe": pd.Categorical(fe),
+            "fe_alt": pd.Categorical(fe_alt),
+        }
+    )
+    res_colliding = PDSLasso(
+        data=df,
+        y="y",
+        d="const",
+        control_cols=None,
+        control_always_include=["fe_1"],
+        fixed_effect_col="fe",
+    ).fit()
+
+    df_renamed = df.rename(columns={"const": "d", "fe_1": "x0"})
+    res_renamed = PDSLasso(
+        data=df_renamed,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0"],
+        fixed_effect_col="fe",
+    ).fit()
+
+    assert res_colliding.params.index.is_unique
+    np.testing.assert_allclose(res_colliding.params["const"], res_renamed.params["d"])
+    np.testing.assert_allclose(res_colliding.bse["const"], res_renamed.bse["d"])
+    np.testing.assert_allclose(res_colliding.params["fe_1"], res_renamed.params["x0"])
+
+    summary_text = res_colliding.summary().as_text()
+    assert "fe_1" in summary_text
+    assert "Includes FE for fe (2 absorbed dummies)." in summary_text
+
+
+# =============================================================================
 # Test runner for non-pytest execution
 # =============================================================================
 
