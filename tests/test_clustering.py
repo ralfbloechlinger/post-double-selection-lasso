@@ -143,14 +143,15 @@ def test_clustered_se_matches_full_rank_design_with_redundant_control() -> None:
         control_always_include=["x"],
         cluster_cov="cluster",
     ).fit()
-    with_redundant = PDSLasso(
-        data=df,
-        y="y",
-        d="d",
-        control_cols=None,
-        control_always_include=["x", "x_dup"],
-        cluster_cov="cluster",
-    ).fit()
+    with pytest.warns(UserWarning, match="x_dup"):
+        with_redundant = PDSLasso(
+            data=df,
+            y="y",
+            d="d",
+            control_cols=None,
+            control_always_include=["x", "x_dup"],
+            cluster_cov="cluster",
+        ).fit()
 
     assert full_rank.df_resid == with_redundant.df_resid
     np.testing.assert_allclose(with_redundant.params["d"], full_rank.params["d"])
@@ -182,15 +183,16 @@ def test_clustered_se_matches_full_rank_design_with_nested_fe(
         fixed_effect_col="fe_fine",
         cluster_cov="cluster",
     ).fit()
-    nested = PDSLasso(
-        data=df,
-        y="y",
-        d="d",
-        control_cols=None,
-        control_always_include=["x"],
-        fixed_effect_col=fe_order,
-        cluster_cov="cluster",
-    ).fit()
+    with pytest.warns(UserWarning, match="Dropped collinear nuisance column"):
+        nested = PDSLasso(
+            data=df,
+            y="y",
+            d="d",
+            control_cols=None,
+            control_always_include=["x"],
+            fixed_effect_col=fe_order,
+            cluster_cov="cluster",
+        ).fit()
 
     assert nested.df_resid == ref.df_resid
     np.testing.assert_allclose(nested.params["d"], ref.params["d"])

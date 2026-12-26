@@ -6,6 +6,7 @@ import re
 import numpy as np
 import pandas as pd
 import pytest
+import statsmodels.api as sm
 
 from pdslasso import PDSLasso
 
@@ -1478,7 +1479,7 @@ def test_saturated_final_design_raises_for_all_cov_types(cov_type):
 
 
 def test_redundant_control_matches_full_rank_hc1_without_singular_warning(recwarn):
-    """Redundant controls are pruned to match the equivalent full-rank design cleanly."""
+    """Redundant controls warn with UserWarning (not SingularMatrixWarning) and match full rank."""
     rng = np.random.default_rng(314)
     n = 120
     x0 = rng.normal(size=n)
@@ -1510,10 +1511,23 @@ def test_redundant_control_matches_full_rank_hc1_without_singular_warning(recwar
         w for w in recwarn if "SingularMatrixWarning" in w.category.__name__
     ]
     assert singular_warnings == []
+    collinear_warnings = [
+        str(w.message)
+        for w in recwarn
+        if issubclass(w.category, UserWarning)
+        and "Dropped collinear nuisance column(s)" in str(w.message)
+    ]
+    assert len(collinear_warnings) == 1
+    assert "x1" in collinear_warnings[0]
+    assert "x_const" in collinear_warnings[0]
+    assert (
+        "Dropped collinear controls from final OLS: x1, x_const."
+        in redundant.summary().as_text()
+    )
 
 
 def test_nested_fixed_effects_match_full_rank_and_report_absorbed_counts():
-    """Nested FE designs match the fine-FE model and report actual absorbed counts."""
+    """Nested FE designs warn, match the fine-FE model, and report actual absorbed counts."""
     rng = np.random.default_rng(271)
     n = 180
     fe_fine = np.tile(np.arange(6), n // 6)
@@ -1539,22 +1553,24 @@ def test_nested_fixed_effects_match_full_rank_and_report_absorbed_counts():
         control_always_include=["x0"],
         fixed_effect_col="fe_fine",
     ).fit()
-    fine_then_coarse = PDSLasso(
-        data=df,
-        y="y",
-        d="d",
-        control_cols=None,
-        control_always_include=["x0"],
-        fixed_effect_col=["fe_fine", "fe_coarse"],
-    ).fit()
-    coarse_then_fine = PDSLasso(
-        data=df,
-        y="y",
-        d="d",
-        control_cols=None,
-        control_always_include=["x0"],
-        fixed_effect_col=["fe_coarse", "fe_fine"],
-    ).fit()
+    with pytest.warns(UserWarning, match=r"fixed effects=\[fe_coarse \(1\)\]"):
+        fine_then_coarse = PDSLasso(
+            data=df,
+            y="y",
+            d="d",
+            control_cols=None,
+            control_always_include=["x0"],
+            fixed_effect_col=["fe_fine", "fe_coarse"],
+        ).fit()
+    with pytest.warns(UserWarning, match=r"fixed effects=\[fe_fine \(1\)\]"):
+        coarse_then_fine = PDSLasso(
+            data=df,
+            y="y",
+            d="d",
+            control_cols=None,
+            control_always_include=["x0"],
+            fixed_effect_col=["fe_coarse", "fe_fine"],
+        ).fit()
 
     for res in (fine_then_coarse, coarse_then_fine):
         assert res.df_resid == ref.df_resid
@@ -1571,6 +1587,91 @@ def test_nested_fixed_effects_match_full_rank_and_report_absorbed_counts():
     summary_cf = coarse_then_fine.summary().as_text()
     assert "Includes FE for fe_coarse (1 absorbed dummies)." in summary_cf
     assert "Includes FE for fe_fine (4 absorbed dummies)." in summary_cf
+
+
+@pytest.mark.parametrize(
+    ("pds_kwargs", "ols_kwargs"),
+    [
+        ({"cov_type": "HC1"}, {"cov_type": "HC1"}),
+        ({"cov_type": "HC3"}, {"cov_type": "HC3"}),
+        ({"cov_type": "nonrobust"}, {"cov_type": "nonrobust"}),
+        ({"cov_type": None}, {}),
+        ({"cluster_cov": "cl"}, {"cov_type": "cluster"}),
+    ],
+)
+def test_non_edge_full_rank_pds_matches_direct_statsmodels_ols(
+    pds_kwargs,
+    ols_kwargs,
+    recwarn,
+):
+    """Well-conditioned full-rank PDS fits match vanilla sm.OLS with zero warnings."""
+    rng = np.random.default_rng(20261226)
+    n = 200
+    cl = np.repeat(np.arange(20), 10)
+    fe = pd.Categorical(np.tile(["g0", "g1", "g2", "g3"], n // 4))
+    x0 = rng.normal(size=n)
+    x1 = rng.normal(size=n)
+    x2 = rng.normal(size=n)
+    z0 = rng.normal(size=n)
+    fe_num = fe.codes.astype(float)
+    d = 0.9 * x0 + 0.4 * z0 + 0.5 * fe_num + rng.normal(scale=0.6, size=n)
+    y = (
+        2.5 * d
+        + 1.1 * x0
+        + 0.8 * x1
+        - 0.5 * z0
+        + 0.7 * fe_num
+        + rng.normal(scale=0.6, size=n)
+    )
+    df = pd.DataFrame(
+        {
+            "y": y,
+            "d": d,
+            "x0": x0,
+            "x1": x1,
+            "x2": x2,
+            "z0": z0,
+            "fe": fe,
+            "cl": cl,
+        }
+    )
+
+    model = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=["x0", "x1", "x2"],
+        control_always_include=["z0"],
+        fixed_effect_col="fe",
+        **pds_kwargs,
+    )
+    res = model.fit()
+
+    assert len(recwarn) == 0
+
+    fe_dummies = pd.get_dummies(df["fe"], prefix="fe", drop_first=True).astype(float)
+    X_direct = sm.add_constant(
+        pd.concat([df[["d"]], df[model.selected_controls], fe_dummies], axis=1),
+        has_constant="add",
+    )
+    fit_kw = dict(ols_kwargs)
+    if fit_kw.get("cov_type") == "cluster":
+        fit_kw["cov_kwds"] = {"groups": df["cl"]}
+    expected = sm.OLS(df["y"], X_direct).fit(**fit_kw)
+
+    assert res.df_model == expected.df_model
+    assert res.df_resid == expected.df_resid
+    np.testing.assert_allclose(res.rsquared, expected.rsquared, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(res.params, expected.params, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(res.bse, expected.bse, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(res.tvalues, expected.tvalues, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(res.pvalues, expected.pvalues, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(
+        res.conf_int(), expected.conf_int(), rtol=1e-12, atol=1e-12
+    )
+    np.testing.assert_allclose(
+        res.cov_params(), expected.cov_params(), rtol=1e-12, atol=1e-12
+    )
 
 
 def test_collision_safe_intercept_and_fe_dummy_names():

@@ -1,5 +1,6 @@
 """Final-stage OLS estimation and summary formatting helpers."""
 
+import warnings
 from collections.abc import Iterable
 from types import MethodType
 
@@ -99,6 +100,29 @@ def _fit_equilibrated_ols(
     return RegressionResultsWrapper(results)
 
 
+def _warn_dropped_collinear_nuisance(
+    dropped_controls: list[str],
+    dropped_fe: list[tuple[str, int]],
+) -> None:
+    """Emit a UserWarning when redundant nuisance columns are pruned from final OLS."""
+    if not dropped_controls and not dropped_fe:
+        return
+
+    parts: list[str] = []
+    if dropped_controls:
+        parts.append(f"controls={dropped_controls}")
+    if dropped_fe:
+        fe_desc = ", ".join(f"{col} ({count})" for col, count in dropped_fe)
+        parts.append(f"fixed effects=[{fe_desc}]")
+
+    warnings.warn(
+        "Dropped collinear nuisance column(s) from final OLS design to preserve "
+        f"full rank: {'; '.join(parts)}.",
+        UserWarning,
+        stacklevel=3,
+    )
+
+
 def build_summary_with_fe_notes(
     results: RegressionResultsWrapper,
     fe_dummy_names: list[str],
@@ -106,16 +130,21 @@ def build_summary_with_fe_notes(
     treatment_name: str,
     *,
     fe_raw_labels: list[tuple[str, int]] | None = None,
+    dropped_controls: list[str] | None = None,
 ) -> Summary:
     """Return a statsmodels summary with FE coefficient rows removed."""
     summary = results._results.summary()
-    if not fe_dummy_names and not fe_labels:
-        summary.add_extra_txt(
-            [
-                "OLS with PDS-selected variables and full regressor set.",
-                f"Standard errors and t statistics valid for the following variables only: {treatment_name}.",
-            ]
+    extra_txt = [
+        "OLS with PDS-selected variables and full regressor set.",
+        f"Standard errors and t statistics valid for the following variables only: {treatment_name}.",
+    ]
+    if dropped_controls:
+        extra_txt.append(
+            f"Dropped collinear controls from final OLS: {', '.join(dropped_controls)}."
         )
+
+    if not fe_dummy_names and not fe_labels:
+        summary.add_extra_txt(extra_txt)
         return summary
 
     fe_dummy_set = set(fe_dummy_names)
@@ -130,10 +159,6 @@ def build_summary_with_fe_notes(
         if fe_raw_labels is not None
         else {}
     )
-    extra_txt = [
-        "OLS with PDS-selected variables and full regressor set.",
-        f"Standard errors and t statistics valid for the following variables only: {treatment_name}.",
-    ]
     for fe_col, n_dummies in fe_labels:
         if n_dummies > 0:
             extra_txt.append(
@@ -211,11 +236,26 @@ def fit_final_ols(
         design_pieces.append(nuisance_df[kept_nuisance_cols])
     X_design = pd.concat(design_pieces, axis=1)
 
+    kept_nuisance_set = {str(col) for col in kept_nuisance_cols}
+    fe_dummy_set = set(fe_dummy_names)
     kept_fe_dummies, absorbed_fe_labels = _compute_absorbed_fe_labels(
         fe_dummy_names,
         fe_labels,
-        {str(col) for col in kept_nuisance_cols},
+        kept_nuisance_set,
     )
+    dropped_controls = [
+        str(col)
+        for col in nuisance_df.columns
+        if str(col) not in kept_nuisance_set and str(col) not in fe_dummy_set
+    ]
+    dropped_fe = [
+        (fe_col, n_gen - n_abs)
+        for (fe_col, n_gen), (_, n_abs) in zip(
+            fe_labels, absorbed_fe_labels, strict=True
+        )
+        if n_gen > n_abs
+    ]
+    _warn_dropped_collinear_nuisance(dropped_controls, dropped_fe)
 
     fin_reg_fit = _fit_equilibrated_ols(
         y_vec,
@@ -231,6 +271,7 @@ def fit_final_ols(
             absorbed_fe_labels,
             treatment_name,
             fe_raw_labels=fe_labels,
+            dropped_controls=dropped_controls,
         ),
         fin_reg_fit,
     )
