@@ -423,7 +423,7 @@ def test_stage_convergence_and_loadings_metadata_are_exposed() -> None:
 
 
 def test_nonconvergent_single_iteration_reports_false_and_used_loadings() -> None:
-    """Stopping at max_iter=1 before convergence records converged=False and initial loadings."""
+    """Stopping at max_iter=1 before convergence warns and records initial loadings."""
     rng = np.random.default_rng(7)
     n, p = 300, 40
     X = rng.normal(size=(n, p))
@@ -432,7 +432,8 @@ def test_nonconvergent_single_iteration_reports_false_and_used_loadings() -> Non
     y = y - y.mean()
     names = [f"x{i}" for i in range(p)]
 
-    result = fit_feasible_lasso(X, y, names, max_iter=1, tol=1e-6)
+    with pytest.warns(UserWarning, match="did not converge within max_iter=1"):
+        result = fit_feasible_lasso(X, y, names, max_iter=1, tol=1e-6)
     expected_init_loadings = np.sqrt(np.mean((X**2) * (y[:, None] ** 2), axis=0))
 
     assert result.converged is False
@@ -505,13 +506,14 @@ def test_exact_noiseless_and_saturated_post_lasso_edge_cases() -> None:
     X_sat = X_sat - X_sat.mean(axis=0)
     y_sat = rng.normal(size=12)
     y_sat = y_sat - y_sat.mean()
-    res_sat = fit_feasible_lasso(
-        X_sat,
-        y_sat,
-        [f"x{i}" for i in range(30)],
-        penalty_c=1e-8,
-        max_iter=6,
-    )
+    with pytest.warns(UserWarning, match="Post-Lasso selection saturated the sample"):
+        res_sat = fit_feasible_lasso(
+            X_sat,
+            y_sat,
+            [f"x{i}" for i in range(30)],
+            penalty_c=1e-8,
+            max_iter=6,
+        )
     assert res_sat.converged is False
 
 

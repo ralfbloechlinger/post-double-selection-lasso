@@ -1,6 +1,7 @@
 """Feasible Lasso penalty level, loadings iteration, and selection helpers."""
 
 import math
+import warnings
 from statistics import NormalDist
 from typing import NamedTuple
 
@@ -258,6 +259,7 @@ def fit_feasible_lasso(
     last_beta_bar = np.zeros(X_norm.shape[1], dtype=float)
     last_l_bar = l_bar.copy()
     converged = False
+    saturated = False
     n_iter = 0
     max_rel_change = float("inf")
 
@@ -290,7 +292,14 @@ def fit_feasible_lasso(
         # Saturated Post-Lasso has zero residual degrees of freedom.
         if s_k >= n_obs:
             converged = False
+            saturated = True
             max_rel_change = float("inf")
+            warnings.warn(
+                f"Feasible Lasso stopped early at iteration {iteration}: Post-Lasso "
+                f"selection saturated the sample (selected={s_k}, n_obs={n_obs}).",
+                UserWarning,
+                stacklevel=2,
+            )
             break
 
         resid_norm = post_lasso_residuals(X_norm, y_norm, selected_idx)
@@ -311,6 +320,14 @@ def fit_feasible_lasso(
             converged = True
             break
         l_bar = l_bar_new
+
+    if not converged and not saturated:
+        warnings.warn(
+            f"Feasible Lasso did not converge within max_iter={max_iter_int} "
+            f"iterations (max_rel_change={max_rel_change:.3e}, tol={tol_val:.3e}).",
+            UserWarning,
+            stacklevel=2,
+        )
 
     assert last_fit is not None
 
