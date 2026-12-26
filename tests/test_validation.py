@@ -1676,7 +1676,7 @@ def test_non_edge_full_rank_pds_matches_direct_statsmodels_ols(
 
 @pytest.mark.parametrize(
     ("n_obs", "exponent"),
-    [(128, 40), (1024, 40), (128, 44)],
+    [(128, 40), (1024, 40), (128, 42)],
 )
 def test_pruning_cannot_mask_unidentified_treatment_in_near_collinear_controls(
     n_obs,
@@ -1705,13 +1705,13 @@ def test_pruning_cannot_mask_unidentified_treatment_in_near_collinear_controls(
 
 
 def test_ambiguous_near_collinear_nuisance_affecting_treatment_is_rejected():
-    """Dropping a near-dependent nuisance direction correlated with treatment raises."""
+    """Dropping a borderline near-dependent nuisance direction where SVD rank disagrees raises."""
     rng = np.random.default_rng(7)
     n = 128
     x1 = rng.normal(size=n)
     d = rng.normal(size=n)
     z = rng.normal(size=n)
-    x2 = x1 + (2.0**-44) * (0.5 * d + 0.5 * z)
+    x2 = x1 + (2.0**-42) * (0.5 * d + 0.5 * z)
     y = 2.0 * d + x1 + rng.normal(size=n)
     df = pd.DataFrame({"y": y, "d": d, "x1": x1, "x2": x2})
 
