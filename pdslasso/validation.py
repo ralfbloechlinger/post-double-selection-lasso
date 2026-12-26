@@ -241,25 +241,246 @@ def validate_fixed_effect_column(
     return fe_raw
 
 
-def validate_treatment_identification(
+def default_rank_tolerance(n_obs: int, n_cols: int) -> float:
+    """Return a LAPACK-scaled relative tolerance for full-rank basis pruning."""
+    return float(max(n_obs, n_cols, 1)) * float(np.finfo(float).eps) * 10.0
+
+
+def _svd_rank_tolerance(n_obs: int, n_cols: int) -> float:
+    """Return the standard LAPACK relative SVD tolerance for rank checks."""
+    return float(max(n_obs, n_cols, 1)) * float(np.finfo(float).eps)
+
+
+def _normalize_column(col: np.ndarray) -> tuple[np.ndarray | None, float]:
+    """Return a unit-l2-norm copy of ``col`` and its l2 norm without overflow."""
+    max_abs = float(np.max(np.abs(col))) if col.size > 0 else 0.0
+    if max_abs == 0.0:
+        return None, 0.0
+    scaled = col / max_abs
+    scaled_norm = float(np.linalg.norm(scaled))
+    if scaled_norm == 0.0:
+        return None, 0.0
+    return scaled / scaled_norm, max_abs * scaled_norm
+
+
+def _residual_norm(unit_col: np.ndarray, basis: np.ndarray) -> float:
+    """Return the l2 norm of ``unit_col`` orthogonal to orthonormal ``basis``."""
+    residual = unit_col
+    if basis.size > 0:
+        residual = residual - basis @ (basis.T @ residual)
+        residual = residual - basis @ (basis.T @ residual)
+    return float(np.linalg.norm(residual))
+
+
+def select_full_rank_basis(
+    matrix: np.ndarray,
+    *,
+    tol: float | None = None,
+) -> tuple[np.ndarray, list[int]]:
+    """Build a scale-aware orthonormal basis and return kept column indices.
+
+    Columns are processed in order using overflow-safe unit-norm scaling and
+    two-pass Modified Gram-Schmidt orthogonalization so rescaling any column
+    leaves rank decisions invariant.
+    """
+    arr = np.asarray(matrix, dtype=float)
+    if arr.ndim == 1:
+        arr = arr.reshape(-1, 1)
+    n_obs, n_cols = arr.shape
+    if n_obs == 0 or n_cols == 0:
+        return np.empty((n_obs, 0), dtype=float), []
+
+    rank_tol = default_rank_tolerance(n_obs, n_cols) if tol is None else float(tol)
+    basis_cols: list[np.ndarray] = []
+    kept_indices: list[int] = []
+    basis_mat = np.empty((n_obs, 0), dtype=float)
+
+    for col_idx in range(n_cols):
+        unit_col, _ = _normalize_column(arr[:, col_idx])
+        if unit_col is None:
+            continue
+
+        residual = unit_col
+        if basis_cols:
+            # Two-pass projection maintains orthogonality to machine precision.
+            residual = residual - basis_mat @ (basis_mat.T @ residual)
+            residual = residual - basis_mat @ (basis_mat.T @ residual)
+
+        resid_norm = float(np.linalg.norm(residual))
+        if resid_norm > rank_tol:
+            q_col = residual / resid_norm
+            basis_cols.append(q_col)
+            kept_indices.append(col_idx)
+            basis_mat = np.column_stack(basis_cols)
+
+    return basis_mat, kept_indices
+
+
+def is_column_independent(
+    column: np.ndarray,
+    basis: np.ndarray,
+    *,
+    tol: float,
+) -> bool:
+    """Return True if ``column`` increases numerical rank over ``basis``."""
+    unit_col, _ = _normalize_column(np.asarray(column, dtype=float).ravel())
+    if unit_col is None:
+        return False
+    return _residual_norm(unit_col, basis) > tol
+
+
+def resolve_full_rank_nuisance_and_validate_treatment(
     treatment: pd.Series,
     d_name: str,
     nuisance: pd.DataFrame | None,
     context: str,
-) -> None:
-    """Require treatment to increase numerical rank over nuisance terms."""
-    treatment_values = treatment.to_numpy(dtype=float).reshape(-1, 1)
-    const_col = np.ones((len(treatment), 1), dtype=float)
+    *,
+    tol: float | None = None,
+) -> tuple[np.ndarray, list[int]]:
+    """Validate treatment identification on the full nuisance design before pruning.
+
+    Uses overflow-safe unit-l2-normalized columns:
+    1. Checks SVD rank on the full unpruned nuisance design at standard LAPACK
+       tolerance ``max(n, k) * eps`` so near-dependent columns cannot be pruned
+       away to mask an unidentified treatment.
+    2. Builds a full-rank nuisance basis via ``select_full_rank_basis`` and
+       requires the pruned basis rank to match the full-design SVD rank,
+       rejecting ambiguous borderline cases where pruning drops a resolvable
+       direction.
+    """
+    treatment_values = treatment.to_numpy(dtype=float)
+    n_obs = treatment_values.shape[0]
+    const_col = np.ones((n_obs, 1), dtype=float)
     if nuisance is None or nuisance.shape[1] == 0:
         nuisance_values = const_col
     else:
         nuisance_values = np.column_stack([const_col, nuisance.to_numpy(dtype=float)])
 
-    nuisance_rank = np.linalg.matrix_rank(nuisance_values)
-    full_rank = np.linalg.matrix_rank(
-        np.column_stack([nuisance_values, treatment_values])
-    )
-    if full_rank <= nuisance_rank:
+    total_cols = nuisance_values.shape[1] + 1
+    svd_tol = _svd_rank_tolerance(n_obs, total_cols)
+    prune_tol = default_rank_tolerance(n_obs, total_cols) if tol is None else float(tol)
+    if tol is not None:
+        svd_tol = min(svd_tol, prune_tol)
+
+    d_norm, _ = _normalize_column(treatment_values)
+    if d_norm is None:
         raise ValueError(
             f"Treatment column {d_name!r} is not identified in the {context}."
         )
+
+    nonzero_nuisance_cols: list[np.ndarray] = []
+    for col_idx in range(nuisance_values.shape[1]):
+        unit_col, _ = _normalize_column(nuisance_values[:, col_idx])
+        if unit_col is not None:
+            nonzero_nuisance_cols.append(unit_col)
+
+    Z_norm = np.column_stack(nonzero_nuisance_cols)
+
+    # 1) Check identification against the full unpruned nuisance design first.
+    sv_z = np.linalg.svd(Z_norm, compute_uv=False)
+    sv_zd = np.linalg.svd(np.column_stack([Z_norm, d_norm]), compute_uv=False)
+    rank_z = int(np.sum(sv_z > sv_z[0] * svd_tol))
+    rank_zd = int(np.sum(sv_zd > sv_zd[0] * svd_tol))
+    if rank_zd <= rank_z:
+        raise ValueError(
+            f"Treatment column {d_name!r} is not identified in the {context}."
+        )
+
+    # 2) Build pruned full-rank basis and require exact agreement with full SVD rank.
+    basis, kept_indices = select_full_rank_basis(nuisance_values, tol=prune_tol)
+    if basis.shape[1] != rank_z:
+        raise ValueError(
+            f"Treatment column {d_name!r} is not reliably identified in the "
+            f"{context}: pruning near-collinear nuisance columns changes the "
+            "design rank."
+        )
+    if _residual_norm(d_norm, basis) <= prune_tol:
+        raise ValueError(
+            f"Treatment column {d_name!r} is not identified in the {context}."
+        )
+
+    return basis, kept_indices
+
+
+def validate_always_include_controls(
+    always_include_df: pd.DataFrame,
+    fe_matrix: pd.DataFrame | None,
+    *,
+    tol: float | None = None,
+) -> None:
+    """Require every always-include control to add rank over intercept and FE."""
+    if always_include_df.shape[1] == 0:
+        return
+
+    n_obs = always_include_df.shape[0]
+    const_col = np.ones((n_obs, 1), dtype=float)
+    base_mat = (
+        const_col
+        if fe_matrix is None or fe_matrix.shape[1] == 0
+        else np.column_stack([const_col, fe_matrix.to_numpy(dtype=float)])
+    )
+    always_values = always_include_df.to_numpy(dtype=float)
+    combined = np.column_stack([base_mat, always_values])
+
+    total_cols = combined.shape[1]
+    svd_tol = _svd_rank_tolerance(n_obs, total_cols)
+    prune_tol = default_rank_tolerance(n_obs, total_cols) if tol is None else float(tol)
+    if tol is not None:
+        svd_tol = min(svd_tol, prune_tol)
+
+    _, kept_indices = select_full_rank_basis(combined, tol=prune_tol)
+    base_width = base_mat.shape[1]
+    kept_set = set(kept_indices)
+    dropped_always = [
+        str(col)
+        for offset, col in enumerate(always_include_df.columns)
+        if (base_width + offset) not in kept_set
+    ]
+    if dropped_always:
+        raise ValueError(
+            f"Always-include control(s) {dropped_always} are collinear with the "
+            "intercept, fixed effects, or other always-include controls and "
+            "cannot be retained in a full-rank design."
+        )
+
+    # Also verify full-design SVD rank agrees that all always-include columns add rank.
+    base_norm_cols = [
+        u
+        for idx in range(base_mat.shape[1])
+        if (u := _normalize_column(base_mat[:, idx])[0]) is not None
+    ]
+    always_norm_cols = [
+        u
+        for idx in range(always_values.shape[1])
+        if (u := _normalize_column(always_values[:, idx])[0]) is not None
+    ]
+    sv_base = np.linalg.svd(np.column_stack(base_norm_cols), compute_uv=False)
+    sv_full = np.linalg.svd(
+        np.column_stack(base_norm_cols + always_norm_cols), compute_uv=False
+    )
+    rank_base = int(np.sum(sv_base > sv_base[0] * svd_tol))
+    rank_full = int(np.sum(sv_full > sv_full[0] * svd_tol))
+    if rank_full < rank_base + always_include_df.shape[1]:
+        raise ValueError(
+            f"Always-include controls {list(always_include_df.columns)} are "
+            "collinear with the intercept, fixed effects, or one another and "
+            "cannot all be retained in a full-rank design."
+        )
+
+
+def validate_treatment_identification(
+    treatment: pd.Series,
+    d_name: str,
+    nuisance: pd.DataFrame | None,
+    context: str,
+    *,
+    tol: float | None = None,
+) -> None:
+    """Require treatment to increase scale-aware numerical rank over nuisance terms."""
+    resolve_full_rank_nuisance_and_validate_treatment(
+        treatment,
+        d_name,
+        nuisance,
+        context,
+        tol=tol,
+    )

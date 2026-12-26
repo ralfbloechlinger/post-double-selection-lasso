@@ -6,6 +6,7 @@ import pytest
 import statsmodels.api as sm
 
 from pdslasso import PDSLasso
+from pdslasso.inference import fit_final_ols
 
 
 def _make_cluster_data(
@@ -128,3 +129,97 @@ def test_cluster_groups_follow_shuffled_nondefault_index() -> None:
 
     np.testing.assert_allclose(result.bse, expected.bse)
     np.testing.assert_allclose(result.cov_params(), expected.cov_params())
+
+
+def test_clustered_se_matches_full_rank_design_with_redundant_selected_control() -> (
+    None
+):
+    """Adding a collinear selected control must not change clustered treatment inference."""
+    df = _make_cluster_data(n_clusters=15, observations_per_cluster=10, seed=101)
+    df["x_dup"] = 2.5 * df["x"]
+
+    full_rank = fit_final_ols(
+        df["y"],
+        df[["d", "x"]],
+        treatment_name="d",
+        fe_dummy_names=[],
+        fe_labels=[],
+        cluster_groups=df["cluster"],
+    )
+    with pytest.warns(UserWarning, match="x_dup"):
+        with_redundant = fit_final_ols(
+            df["y"],
+            df[["d", "x", "x_dup"]],
+            treatment_name="d",
+            fe_dummy_names=[],
+            fe_labels=[],
+            cluster_groups=df["cluster"],
+        )
+
+    assert full_rank.df_resid == with_redundant.df_resid
+    np.testing.assert_allclose(with_redundant.params["d"], full_rank.params["d"])
+    np.testing.assert_allclose(with_redundant.bse["d"], full_rank.bse["d"])
+    np.testing.assert_allclose(
+        with_redundant.cov_params().loc["d", "d"],
+        full_rank.cov_params().loc["d", "d"],
+    )
+
+
+@pytest.mark.parametrize(
+    "fe_order",
+    [["fe_fine", "fe_coarse"], ["fe_coarse", "fe_fine"]],
+)
+def test_clustered_se_matches_full_rank_design_with_nested_fe(
+    fe_order: list[str],
+) -> None:
+    """Nested fixed effects produce identical clustered SEs to the fine-FE design."""
+    df = _make_cluster_data(n_clusters=12, observations_per_cluster=10, seed=202)
+    df["fe_fine"] = pd.Categorical(np.tile(np.arange(6), len(df) // 6))
+    df["fe_coarse"] = pd.Categorical((df["fe_fine"].astype(int) // 3).astype(int))
+
+    ref = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x"],
+        fixed_effect_col="fe_fine",
+        cluster_cov="cluster",
+    ).fit()
+    with pytest.warns(UserWarning, match="Dropped collinear nuisance column"):
+        nested = PDSLasso(
+            data=df,
+            y="y",
+            d="d",
+            control_cols=None,
+            control_always_include=["x"],
+            fixed_effect_col=fe_order,
+            cluster_cov="cluster",
+        ).fit()
+
+    assert nested.df_resid == ref.df_resid
+    np.testing.assert_allclose(nested.params["d"], ref.params["d"])
+    np.testing.assert_allclose(nested.bse["d"], ref.bse["d"])
+
+
+def test_saturated_clustered_fit_raises_value_error() -> None:
+    """Saturated designs raise ValueError instead of ZeroDivisionError."""
+    df = pd.DataFrame(
+        {
+            "y": [1.0, 2.0, 4.0],
+            "d": [0.0, 1.0, 0.0],
+            "x0": [0.0, 0.0, 1.0],
+            "cluster": [0, 0, 1],
+        }
+    )
+    model = PDSLasso(
+        data=df,
+        y="y",
+        d="d",
+        control_cols=None,
+        control_always_include=["x0"],
+        cluster_cov="cluster",
+    )
+
+    with pytest.raises(ValueError, match="positive residual degrees of freedom"):
+        model.fit()

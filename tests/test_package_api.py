@@ -17,6 +17,7 @@ from pdslasso.partial_out import (
 )
 from pdslasso.validation import (
     build_column_index,
+    select_full_rank_basis,
     validate_column_roles,
     validate_controls,
     validate_outcome,
@@ -84,6 +85,10 @@ def test_internal_modules_are_independently_usable() -> None:
     _, sel_d = run_feasible_lasso(X_resid, d_resid, ["x0", "x1"])
     _, sel_y = run_feasible_lasso(X_resid, y_resid, ["x0", "x1"])
     assert "x0" in set(sel_d + sel_y)
+
+    basis, kept = select_full_rank_basis(np.asarray(X_resid))
+    assert basis.shape == (n, 2)
+    assert kept == [0, 1]
 
     resid = post_lasso_residuals(
         np.asarray(X_resid), np.asarray(y_resid), np.array([0])
