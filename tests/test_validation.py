@@ -1343,6 +1343,41 @@ def test_unrelated_duplicate_columns_do_not_break_active_roles():
     assert np.isfinite(res.params["d"])
 
 
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"feasible_lasso_max_iter": 0}, "max_iter must be a positive integer"),
+        ({"feasible_lasso_max_iter": -3}, "max_iter must be a positive integer"),
+        ({"feasible_lasso_max_iter": True}, "max_iter must be a positive integer"),
+        ({"feasible_lasso_max_iter": 2.5}, "max_iter must be a positive integer"),
+        ({"feasible_lasso_tol": -1e-4}, "tol must be non-negative and finite"),
+        ({"feasible_lasso_tol": np.nan}, "tol must be non-negative and finite"),
+        ({"feasible_lasso_tol": np.inf}, "tol must be non-negative and finite"),
+        ({"feasible_lasso_eps": 0.0}, "eps must be positive and finite"),
+        ({"feasible_lasso_eps": -1e-12}, "eps must be positive and finite"),
+        ({"feasible_lasso_eps": np.nan}, "eps must be positive and finite"),
+        ({"feasible_lasso_eps": np.inf}, "eps must be positive and finite"),
+        ({"penalty_c": np.nan}, "penalty_c must be positive"),
+        ({"penalty_c": np.inf}, "penalty_c must be positive"),
+        ({"penalty_gamma": np.nan}, "penalty_gamma must be between 0 and 1"),
+        ({"penalty_gamma": np.inf}, "penalty_gamma must be between 0 and 1"),
+    ],
+)
+def test_invalid_feasible_lasso_hyperparameters_raise(kwargs, match):
+    """Invalid feasible Lasso penalty, floor, tolerance, or iteration settings raise."""
+    rng = np.random.default_rng(77)
+    n = 40
+    df = pd.DataFrame(
+        {
+            "y": rng.normal(size=n),
+            "d": rng.normal(size=n),
+            "x0": rng.normal(size=n),
+        }
+    )
+    model = PDSLasso(data=df, y="y", d="d", control_cols=["x0"], **kwargs)
+    assert_raises(ValueError, model.fit, match=match)
+
+
 # =============================================================================
 # Test runner for non-pytest execution
 # =============================================================================
